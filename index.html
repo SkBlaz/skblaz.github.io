@@ -16,7 +16,7 @@
     <!-- Third party icon CSS-->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/jpswalsh/academicons@1/css/academicons.min.css">
     <!-- Core theme CSS (includes Bootstrap)-->
-    <link href="css/styles.css?v=20260208-63" rel="stylesheet" />
+    <link href="css/styles.css?v=20260622-05" rel="stylesheet" />
     
     <!-- Google Analytics Script -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-8ZXGT0Q00H"></script>
@@ -74,9 +74,19 @@
                     <div class="social-buttons">
                         <a class="btn btn-outline-light btn-social mx-1" href="https://github.com/SkBlaz" target="_blank" rel="noopener noreferrer" aria-label="GitHub"><i class="fab fa-fw fa-github"></i></a>
                         <a class="btn btn-outline-light btn-social mx-1" href="https://scholar.google.si/citations?user=62cLf9AAAAAJ&hl=en" target="_blank" rel="noopener noreferrer" aria-label="Google Scholar"><i class="ai fa-fw ai-google-scholar-square"></i></a>
+                        <button id="openMailModal" class="btn btn-outline-light btn-social mx-1 bh-mail-trigger" type="button" aria-label="Email"><i class="fas fa-fw fa-envelope"></i></button>
                     </div>
                 </div>
             </div>
+        </div>
+    </div>
+
+    <div id="mailModal" class="bh-modal bh-modal--mail" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Email">
+        <div class="bh-modal__backdrop" data-mail-modal-close></div>
+        <div class="bh-modal__dialog bh-modal__dialog--mail" role="document">
+            <button class="bh-modal__close" type="button" aria-label="Close" data-mail-modal-close>&times;</button>
+            <p class="bh-modal__text bh-modal__text--mail">Feel free to send me a mail at</p>
+            <p id="mailAddress" class="bh-mail-address" data-address="blaz.skrlj.dm at gmail.com" aria-label="blaz dot skrlj dot dm at gmail dot com">blaz.skrlj.dm at gmail.com</p>
         </div>
     </div>
 
@@ -91,11 +101,37 @@
     <script>
         (function () {
             const modal = document.getElementById("blazModal");
+            const mailModal = document.getElementById("mailModal");
+            const mailAddress = document.getElementById("mailAddress");
             const openBtn = document.getElementById("openProfileModal");
+            const openMailBtn = document.getElementById("openMailModal");
             if (!modal || !openBtn) return;
             const BUTTON_REVEAL_DELAY_MS = 5000;
 
             const closeElements = modal.querySelectorAll("[data-modal-close]");
+            const mailCloseElements = mailModal ? mailModal.querySelectorAll("[data-mail-modal-close]") : [];
+
+            function seedMailLetters() {
+                if (!mailAddress || mailAddress.dataset.chaosReady === "true") return;
+                const address = mailAddress.dataset.address || mailAddress.textContent.trim();
+                let x = 0.417;
+                mailAddress.textContent = "";
+                Array.from(address).forEach((char, index) => {
+                    x = 3.91 * x * (1 - x);
+                    const y = 3.91 * x * (1 - x);
+                    const z = 3.91 * y * (1 - y);
+                    const span = document.createElement("span");
+                    span.textContent = char === " " ? "\u00a0" : char;
+                    span.style.setProperty("--tx", `${((x - 0.5) * 1.25).toFixed(2)}px`);
+                    span.style.setProperty("--ty", `${((y - 0.5) * 1.45).toFixed(2)}px`);
+                    span.style.setProperty("--rot", `${((z - 0.5) * 2.1).toFixed(2)}deg`);
+                    span.style.setProperty("--delay", `${Math.round((x * -6200) - index * 83)}ms`);
+                    span.style.setProperty("--duration", `${(5.8 + y * 4.6).toFixed(2)}s`);
+                    mailAddress.appendChild(span);
+                    x = z;
+                });
+                mailAddress.dataset.chaosReady = "true";
+            }
 
             function openModal() {
                 modal.classList.add("is-open");
@@ -103,7 +139,25 @@
                 document.body.classList.add("modal-open");
             }
 
+            function openMailModal() {
+                if (!mailModal) return;
+                seedMailLetters();
+                mailModal.classList.add("is-open");
+                mailModal.setAttribute("aria-hidden", "false");
+                document.body.classList.add("modal-open");
+            }
+
+            function closeMailModal() {
+                if (!mailModal) return;
+                mailModal.classList.remove("is-open");
+                mailModal.setAttribute("aria-hidden", "true");
+                if (!modal.classList.contains("is-open")) {
+                    document.body.classList.remove("modal-open");
+                }
+            }
+
             function closeModal() {
+                closeMailModal();
                 modal.classList.remove("is-open");
                 modal.setAttribute("aria-hidden", "true");
                 document.body.classList.remove("modal-open");
@@ -125,9 +179,16 @@
                 openBtn.style.transform = "translateY(0)";
             }, BUTTON_REVEAL_DELAY_MS);
             openBtn.addEventListener("click", openModal);
+            if (openMailBtn) openMailBtn.addEventListener("click", openMailModal);
             closeElements.forEach((el) => el.addEventListener("click", closeModal));
+            mailCloseElements.forEach((el) => el.addEventListener("click", closeMailModal));
             document.addEventListener("keydown", (evt) => {
-                if (evt.key === "Escape") closeModal();
+                if (evt.key !== "Escape") return;
+                if (mailModal && mailModal.classList.contains("is-open")) {
+                    closeMailModal();
+                    return;
+                }
+                closeModal();
             });
         })();
     </script>
