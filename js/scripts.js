@@ -5,8 +5,6 @@
     const canvas = document.getElementById("myCanvas");
     if (!canvas) return;
 
-    const playback = document.getElementById("animationPlayback");
-    const detailSettings = document.getElementById("detailSettings");
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     if (reducedMotion.matches) {
@@ -14,12 +12,7 @@
         return;
     }
 
-    playback.closest(".bh-detail-control").hidden = false;
-
     function showUnavailable() {
-        playback.setAttribute("aria-disabled", "true");
-        playback.textContent = "Animation unavailable";
-        detailSettings.hidden = true;
         document.body.classList.add("bh-static", "bh-show-still");
     }
 
@@ -44,8 +37,8 @@
     const DETAIL_LEVELS = Array.from({ length: 101 }, (_, i) => i / 100);
     const DETAIL_APPLY_DEBOUNCE_MS = 120;
     const LOW_DETAIL_PROFILE = {
-        baseRenderScale: lowEndDevice ? 0.62 : 0.72,
-        minRenderScale: lowEndDevice ? 0.45 : 0.5,
+        baseRenderScale: lowEndDevice ? 0.52 : 0.62,
+        minRenderScale: lowEndDevice ? 0.30 : 0.35,
         maxRenderScale: lowEndDevice ? 0.72 : 0.8,
         frameCheckMs: 700,
         perfDropThreshold: 1.08,
@@ -67,8 +60,9 @@
         shaderTraceIterations: 220,
         shaderDiskSampleStride: 1
     };
-    const TARGET_FPS = 30;
+    const preferGeodesics = new URLSearchParams(location.search).get("renderer") !== "legacy";
     const SCALE_STEP = 0.05;
+    const START_PIXELS = lowEndDevice ? 480 * 270 : 720 * 405;
 
     const lerp = (a, b, t) => a + (b - a) * t;
     const lerpInt = (a, b, t) => Math.round(lerp(a, b, t));
@@ -118,6 +112,7 @@
 
     let galaxyTex = null;
     let colorTex = null;
+    let orbitTex = null;
 
     const uniformCache = new WeakMap();
     const uniformValueCache = new WeakMap();
@@ -156,7 +151,7 @@
         }
     }
 
-    function applyDetailLevel(rawValue, resetRenderScale = false) {
+    function applyDetailLevel(rawValue) {
         const nextLevel = normalizeDetailLevel(rawValue);
         const profileChanged = nextLevel !== detailLevel;
         detailLevel = nextLevel;
@@ -173,19 +168,13 @@
         shaderTraceIterations = profile.shaderTraceIterations;
         shaderDiskSampleStride = profile.shaderDiskSampleStride;
 
-        if (resetRenderScale || profileChanged) {
-            renderScale = baseRenderScale;
-        } else {
-            renderScale = clamp(renderScale, minRenderScale, maxRenderScale);
-        }
-
         syncDetailControlUI();
         if (typeof onDetailProfileChanged === "function") {
             onDetailProfileChanged(profileChanged);
         }
 
         if (!contextLost && width > 0 && height > 0) {
-            resize();
+            resize(true);
         }
     }
 
@@ -439,12 +428,22 @@
         }
     }
 
-    function resize() {
+    function resize(resetScale = false) {
         if (contextLost) return;
         const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+        const oldPixels = width * height;
         width = Math.max(1, Math.floor(window.innerWidth * dpr));
         height = Math.max(1, Math.floor(window.innerHeight * dpr));
 
+        if (resetScale || oldPixels !== width * height) {
+            // A fixed percentage of a 4K viewport is too expensive for the first frame.
+            const pixelScale = Math.sqrt(START_PIXELS / (width * height));
+            const profile = getDetailProfile(detailLevel);
+            minRenderScale = Math.min(profile.minRenderScale, lerp(pixelScale * 0.65, 1, detailLevel ** 4));
+            maxRenderScale = orbitTex && !lowEndDevice ? 1 : profile.maxRenderScale;
+            const startup = orbitTex && !lowEndDevice ? 4 / 3 : 1;
+            renderScale = Math.min(maxRenderScale, baseRenderScale * startup, lerp(pixelScale * startup, 1, detailLevel ** 4));
+        }
         if (canvas.width !== width) canvas.width = width;
         if (canvas.height !== height) canvas.height = height;
 
@@ -461,9 +460,107 @@
         fboMain = createFBO(texMain);
     }
 
+    // Spherical symmetry reduces each ray to a planar orbit. Row zero stores the
+    // outgoing direction; remaining rows span the incoming arc inside the disk.
+    async function buildGeodesics(inner, outer) {
+        const count = 1024;
+        const segments = 32;
+        const width = 2 * count;
+        const height = segments + 2;
+        const data = new Float32Array(width * height * 2);
+        const critical = 1.5 * Math.sqrt(3);
+        const x = new Float64Array(512);
+        const y = new Float64Array(512);
+        const length = new Float64Array(512);
+        let n;
+        function point(angle, radius) {
+            x[n] = radius * Math.cos(angle);
+            y[n] = radius * Math.sin(angle);
+            if (n) {
+                const dx = x[n] - x[n - 1];
+                const dy = y[n] - y[n - 1];
+                length[n] = length[n - 1] + Math.sqrt(dx * dx + dy * dy);
+            }
+            n++;
+        }
+
+        let sliceStart = performance.now();
+        for (let col = 0; col < width; col++) {
+            // Keep the profile responsive while the shader and images download.
+            if (col % 64 === 0 && performance.now() - sliceStart > 8) {
+                if (window.scheduler?.yield) await window.scheduler.yield();
+                else await new Promise(resolve => setTimeout(resolve, 0));
+                sliceStart = performance.now();
+            }
+            const escapes = col >= count;
+            const t = (col % count) / (count - 1);
+            // Concentrate columns on both sides of the photon sphere, never
+            // interpolating an escaping direction with a captured ray.
+            const b = escapes
+                ? critical + Math.max(1e-6, (40 - critical) * t ** 4)
+                : Math.max(0.001, critical * t);
+            const step = Math.min(0.01, b / 128);
+            const acceleration = w => w * (1.5 * w / b - 1);
+            let w = 0;
+            let v = 1;
+            n = 0;
+            let turn = 0;
+
+            // RK4 for w = b/r, w'' + w = 3w^2/(2b), in Schwarzschild-radius units.
+            for (let i = 0; i < 3000; i++) {
+                const k1 = acceleration(w);
+                const v2 = v + step * k1 / 2;
+                const k2 = acceleration(w + step * v / 2);
+                const v3 = v + step * k2 / 2;
+                const k3 = acceleration(w + step * v2 / 2);
+                const v4 = v + step * k3;
+                const k4 = acceleration(w + step * v3);
+                const nextW = w + step * (v + 2 * v2 + 2 * v3 + v4) / 6;
+                const nextV = v + step * (k1 + 2 * k2 + 2 * k3 + k4) / 6;
+                if (w < b / outer && nextW >= b / outer) {
+                    point(step * (i + (b / outer - w) / (nextW - w)), outer);
+                }
+                const reachedInner = w < b / inner && nextW >= b / inner;
+                if (reachedInner) {
+                    point(step * (i + (b / inner - w) / (nextW - w)), inner);
+                    if (!escapes) break;
+                }
+                if (nextV <= 0) {
+                    turn = step * (i + v / (v - nextV));
+                    if (n && !reachedInner && w < b / inner) point(turn, b / Math.max(w, nextW));
+                    break;
+                } else if (nextW >= b / outer && nextW < b / inner) {
+                    point((i + 1) * step, b / nextW);
+                }
+                w = nextW;
+                v = nextV;
+            }
+            if (escapes) {
+                if (!turn) throw new Error("Unresolved photon orbit");
+                data[2 * col] = Math.cos(2 * turn);
+                data[2 * col + 1] = Math.sin(2 * turn);
+            }
+            if (!n) {
+                // Tangent continuation avoids a discontinuity at the last disk column.
+                point(turn, outer);
+            }
+            let j = 0;
+            for (let row = 0; row <= segments; row++) {
+                const distance = length[n - 1] * row / segments;
+                while (j < n - 1 && length[j + 1] < distance) j++;
+                const k = Math.min(j + 1, n - 1);
+                const f = (distance - length[j]) / (length[k] - length[j] || 1);
+                const offset = 2 * ((row + 1) * width + col);
+                data[offset] = lerp(x[j], x[k], f);
+                data[offset + 1] = lerp(y[j], y[k], f);
+            }
+        }
+        return { width, height, data };
+    }
+
     async function init() {
         const ASSET_VER = "20260209-84";
-        const MAIN_SHADER_VER = "20261218-01";
+        const MAIN_SHADER_VER = "20261218-07";
 
         const CAMERA_TUNING = {
             approachStart: 1.0,
@@ -507,6 +604,18 @@
         };
         const JETS_ENABLED = JET_TUNING.base > 0.0001;
 
+        function createOrbitTexture(table) {
+            const tex = createColorTexturePlaceholder();
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, table.width, table.height, 0, gl.RG, gl.FLOAT, table.data);
+            if (gl.getError() !== gl.NO_ERROR) {
+                gl.deleteTexture(tex);
+                throw new Error("Unable to upload geodesic table");
+            }
+            return tex;
+        }
+
         const MAIN_STATIC_UNIFORMS = {
             mouseX: 0.0,
             mouseY: 0.0,
@@ -524,7 +633,6 @@
             adiskDensityV: 0.95,
             adiskDensityH: 2.15,
             adiskNoiseScale: 1.0,
-            adiskNoiseLOD: adiskNoiseLod,
             adiskSpeed: 0.30,
             jetRadius: JET_TUNING.radius,
             jetLength: JET_TUNING.length,
@@ -546,40 +654,90 @@
         const toneFrameUniforms = { resolution: [0, 0] };
 
         const modal = document.getElementById("blazModal");
+        const profileButton = document.getElementById("openProfileModal");
+        let glowing = false;
         quad = setupQuad();
-        resize();
-        window.addEventListener("resize", resize);
+        window.addEventListener("resize", () => {
+            resetTiming();
+            resize(true);
+        });
 
         let lastFrameTime = 0;
+        let nextFrameTime = 0;
         let lastPerfCheck = 0;
         let animationTime = 0;
-        let playing = true;
         let sceneReady = false;
         let revealOnFrame = true;
-        let smoothedFrameMs = 1000 / TARGET_FPS;
-        const frameBudget = 1000 / TARGET_FPS;
-        const minFrameMs = 1000 / TARGET_FPS;
+        let frameBudget = 1000 / 30;
+        let smoothedFrameMs = frameBudget;
+        const timer = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+        let query = null;
+        let queryFrame = 0;
+        let gpuMs = 0;
+        let stableChecks = 0;
+
+        function resetTiming() {
+            if (query && !contextLost) gl.deleteQuery(query);
+            query = null;
+            gpuMs = 0;
+            stableChecks = 0;
+            smoothedFrameMs = frameBudget;
+            lastPerfCheck = performance.now();
+        }
+
+        function adaptResolution(time, frameDelta) {
+            if (minRenderScale === maxRenderScale) return;
+            if (query && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+                if (!gl.getParameter(timer.GPU_DISJOINT_EXT)) {
+                    const ms = gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6;
+                    gpuMs = gpuMs ? lerp(gpuMs, ms, 0.3) : ms;
+                } else {
+                    gpuMs = 0;
+                }
+                gl.deleteQuery(query);
+                query = null;
+            }
+            smoothedFrameMs = lerp(smoothedFrameMs, Math.min(frameDelta, frameBudget * 3), 0.1);
+            if (time - lastPerfCheck < frameCheckMs) return;
+            lastPerfCheck = time;
+            const previous = renderScale;
+            const step = Math.min(SCALE_STEP, renderScale * 0.1);
+            const higherScale = Math.min(maxRenderScale, renderScale + step);
+            const projectedMs = gpuMs * (higherScale / renderScale) ** 2;
+            if (smoothedFrameMs > frameBudget * perfDropThreshold || gpuMs > frameBudget * 0.97) {
+                const cost = Math.max(smoothedFrameMs, gpuMs);
+                const drop = cost > frameBudget * 1.5 ? 2 * step : step;
+                renderScale = Math.max(minRenderScale, renderScale - drop);
+                stableChecks = 0;
+            } else if (smoothedFrameMs < frameBudget * 1.03 && projectedMs < frameBudget * perfRiseThreshold) {
+                // Without timer queries the capped frame interval can't measure headroom.
+                // Probe a higher resolution only after sustained smooth playback.
+                if (++stableChecks >= (gpuMs ? 3 : 6)) {
+                    renderScale = higherScale;
+                    stableChecks = 0;
+                }
+            } else {
+                stableChecks = 0;
+            }
+            if (renderScale !== previous) {
+                resetTiming();
+                resize();
+            }
+        }
+
         function render(time) {
             if (contextLost) {
                 return;
             }
-            if (time - lastFrameTime < minFrameMs) {
+            if (time + 1 < nextFrameTime) {
                 rafId = requestAnimationFrame(render);
                 return;
             }
+            // Keep the cadence across fractional refresh intervals, without catching up after stalls.
+            nextFrameTime = Math.max(nextFrameTime + frameBudget, time + frameBudget * 0.5);
             const frameDelta = time - lastFrameTime || frameBudget;
             lastFrameTime = time;
-            smoothedFrameMs = smoothedFrameMs * 0.9 + frameDelta * 0.1;
-            if (time - lastPerfCheck > frameCheckMs) {
-                lastPerfCheck = time;
-                if (smoothedFrameMs > frameBudget * perfDropThreshold && renderScale > minRenderScale) {
-                    renderScale = Math.max(minRenderScale, renderScale - SCALE_STEP);
-                    resize();
-                } else if (smoothedFrameMs < frameBudget * perfRiseThreshold && renderScale < maxRenderScale) {
-                    renderScale = Math.min(maxRenderScale, renderScale + SCALE_STEP);
-                    resize();
-                }
-            }
+            adaptResolution(time, frameDelta);
             animationTime += frameDelta;
             const t = animationTime * 0.001;
             gl.disable(gl.DEPTH_TEST);
@@ -600,6 +758,16 @@
                 ? CAMERA_TUNING.orbitHeightBase + CAMERA_TUNING.orbitHeightAmp * Math.sin(postOrbit * CAMERA_TUNING.orbitHeightFreq)
                 : CAMERA_TUNING.baseHeight + CAMERA_TUNING.heightWobbleAmp * Math.sin(t * CAMERA_TUNING.heightWobbleFreq);
             const camOrbitPhase = t * CAMERA_TUNING.orbitPhaseBase + postOrbit * CAMERA_TUNING.orbitPhaseExtra;
+            // Follow the disk's amber crest on the approaching limb, then the
+            // close flyby, high viewpoints and crossings of the disk plane.
+            const crest = Math.sin(3 * (Math.PI / 8 - Math.PI / 2) + t * 1.305);
+            const glow = (orbitMix === 0 && crest > 0.8)
+                || (orbitEase > 0.36 && orbitEase < 0.64)
+                || (postOrbit > 0 && (Math.abs(camHeight) < 0.45 || camHeight > 5.9));
+            if (glow !== glowing) {
+                profileButton.classList.toggle("is-glowing", glow);
+                glowing = glow;
+            }
             let jetStrength = 0.0;
             if (JETS_ENABLED) {
                 const jetFlicker = JET_TUNING.flickerBase + JET_TUNING.flickerAmp * Math.sin(t * JET_TUNING.flickerFreq);
@@ -624,6 +792,12 @@
             setUniforms(mainProgram, mainFrameUniforms);
             bindTextureUnit(0, gl.TEXTURE_2D, galaxyTex);
             bindTextureUnit(1, gl.TEXTURE_2D, colorTex);
+            if (orbitTex) bindTextureUnit(2, gl.TEXTURE_2D, orbitTex);
+            const measure = timer && !query && minRenderScale < maxRenderScale && ++queryFrame % 4 === 0;
+            if (measure) {
+                query = gl.createQuery();
+                gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+            }
             gl.drawArrays(gl.TRIANGLES, 0, 6);
 
             // 2) Tonemap + present
@@ -635,6 +809,7 @@
             setUniforms(toneProgram, toneFrameUniforms);
             bindTextureUnit(0, gl.TEXTURE_2D, texMain);
             gl.drawArrays(gl.TRIANGLES, 0, 6);
+            if (measure) gl.endQuery(timer.TIME_ELAPSED_EXT);
 
             if (revealOnFrame) {
                 document.body.classList.remove("bh-static", "bh-show-still");
@@ -645,112 +820,78 @@
 
         function syncRenderLoop() {
             if (!sceneReady || contextLost || renderFailed) return;
-            if (!playing || document.hidden || modal?.classList.contains("is-open")) {
+            if (reducedMotion.matches || document.hidden || modal?.classList.contains("is-open")) {
                 stopRenderLoop();
             } else if (!rafId) {
                 lastFrameTime = performance.now();
-                lastPerfCheck = lastFrameTime;
+                nextFrameTime = lastFrameTime + frameBudget;
+                resetTiming();
                 rafId = requestAnimationFrame(render);
             }
         }
 
-        function setPlayback(nextPlaying) {
-            playing = nextPlaying;
-            if (sceneReady) playback.textContent = playing ? "Pause animation" : "Resume animation";
-            if (!playing) {
-                revealOnFrame = true;
-                document.body.classList.add("bh-static", "bh-show-still");
-            }
-            syncRenderLoop();
-        }
-
-        playback.addEventListener("click", () => {
-            if (playback.getAttribute("aria-disabled") !== "true") setPlayback(!playing);
-        });
         if (modal) {
             const observer = new MutationObserver(syncRenderLoop);
             observer.observe(modal, { attributes: true, attributeFilter: ["class"] });
         }
         document.addEventListener("visibilitychange", syncRenderLoop);
         reducedMotion.addEventListener("change", (event) => {
-            if (event.matches) setPlayback(false);
+            if (event.matches) {
+                revealOnFrame = true;
+                document.body.classList.add("bh-static", "bh-show-still");
+            }
+            syncRenderLoop();
         });
 
-        const TONE_PATCH = [
-            "fragColor.rgb = pow(fragColor.rgb, vec3(1.0 / gamma));"
-        ].join("\n");
-        const DISK_SAMPLE_BLOCK_RE = /if\s*\(\s*adiskEnabled\s*>\s*0\.5\s*\)\s*\{\s*adiskColor\(\s*pos\s*,\s*color\s*,\s*alpha\s*\)\s*;\s*jetColor\(\s*pos\s*,\s*color\s*,\s*alpha\s*\)\s*;\s*\}/;
+        const mainPrograms = new Map();
         let shaderSources = null;
         let skyboxReady = false;
         let losslessSkyboxRequested = false;
 
         function buildMainShaderSource(mainSrcRaw) {
-            let mainSrc = toGLSL300(mainSrcRaw, true);
-            mainSrc = mainSrc.replace(/texture2D\s*\(/g, "texture(");
-            mainSrc = mainSrc.replace(/pow\s*\(\s*i\s*,/g, "pow(float(i),");
-            if (adiskNoiseLod <= 1.0) {
-                mainSrc = mainSrc.replace(/pow\s*\(\s*float\(i\)\s*,\s*2\.0\s*\)/g, "pow(float(i + 1), 2.0)");
+            if (orbitTex) {
+                return toGLSL300(mainSrcRaw, true).replace("#version 300 es", "#version 300 es\n#define SCHWARZSCHILD");
             }
-            if (Math.abs(shaderStepSize - 0.1) > 1e-6) {
-                mainSrc = mainSrc.replace(/float\s+STEP_SIZE\s*=\s*0\.1\s*;/, `float STEP_SIZE = ${shaderStepSize.toFixed(2)};`);
-            }
-            if (shaderTraceIterations !== 220) {
-                mainSrc = mainSrc.replace(
-                    /for\s*\(\s*int\s+i\s*=\s*0\s*;\s*i\s*<\s*220\s*;\s*i\+\+\s*\)\s*\{/,
-                    `for (int i = 0; i < ${shaderTraceIterations}; i++) {`
-                );
-            }
-            if (shaderDiskSampleStride > 1) {
-                mainSrc = mainSrc.replace(
-                    DISK_SAMPLE_BLOCK_RE,
-                    [
-                        "if (adiskEnabled > 0.5) {",
-                        `          if ((i % ${shaderDiskSampleStride}) == 0) {`,
-                        "            adiskColor(pos, color, alpha);",
-                        "          }",
-                        "          jetColor(pos, color, alpha);",
-                        "        }"
-                    ].join("\n")
-                );
-            }
-            return mainSrc;
-        }
-
-        function buildToneShaderSource(toneSrcRaw) {
-            let toneSrc = toGLSL300(toneSrcRaw, true);
-            toneSrc = toneSrc.replace(
-                "fragColor.rgb = pow(fragColor.rgb, vec3(1.0 / gamma));",
-                TONE_PATCH
+            // Specialize the three strides; step size and iteration count stay uniform.
+            const source = mainSrcRaw.replace(
+                /uniform float (renderBlackHole|gravatationalLensing|adiskEnabled|adiskParticle|jetStrength) = [^;]+;/g,
+                (declaration, name) => {
+                    if (name === "jetStrength" && JETS_ENABLED) return declaration;
+                    return `const float ${name} = ${(MAIN_STATIC_UNIFORMS[name] ?? 0).toFixed(1)};`;
+                }
             );
-            return toneSrc;
+            return toGLSL300(source, true).replace("const int DISK_STRIDE = 1;", `const int DISK_STRIDE = ${shaderDiskSampleStride};`);
         }
 
-        function rebuildCompiledPrograms() {
+        function selectPrograms() {
             if (!shaderSources) return;
 
-            const mainSrc = buildMainShaderSource(shaderSources.mainSrcRaw);
-            const vertSrc = toGLSL300(shaderSources.vertSrcRaw, false);
-            const nextMainProgram = createProgram(vertSrc, mainSrc);
-            if (!toneProgram) {
-                try {
-                    toneProgram = createProgram(vertSrc, buildToneShaderSource(shaderSources.toneSrcRaw));
-                } catch (err) {
-                    gl.deleteProgram(nextMainProgram);
-                    throw err;
+            const key = orbitTex ? "schwarzschild" : shaderDiskSampleStride;
+            let program = mainPrograms.get(key);
+            if (!program) {
+                const vertSrc = toGLSL300(shaderSources.vertSrcRaw, false);
+                if (!toneProgram) {
+                    toneProgram = createProgram(vertSrc, toGLSL300(shaderSources.toneSrcRaw, true));
+                    gl.useProgram(toneProgram);
+                    setUniforms(toneProgram, TONE_STATIC_UNIFORMS);
+                    setTextureUnit(toneProgram, "texture0", 0);
                 }
-                gl.useProgram(toneProgram);
-                setUniforms(toneProgram, TONE_STATIC_UNIFORMS, true);
-                setTextureUnit(toneProgram, "texture0", 0);
+                program = createProgram(vertSrc, buildMainShaderSource(shaderSources.mainSrcRaw));
+                gl.useProgram(program);
+                setUniforms(program, MAIN_STATIC_UNIFORMS);
+                setTextureUnit(program, "galaxy", 0);
+                setTextureUnit(program, "colorMap", 1);
+                if (orbitTex) setTextureUnit(program, "orbits", 2);
+                mainPrograms.set(key, program);
             }
-
-            if (mainProgram) gl.deleteProgram(mainProgram);
-            mainProgram = nextMainProgram;
-
-            MAIN_STATIC_UNIFORMS.adiskNoiseLOD = adiskNoiseLod;
+            mainProgram = program;
             gl.useProgram(mainProgram);
-            setUniforms(mainProgram, MAIN_STATIC_UNIFORMS, true);
-            setTextureUnit(mainProgram, "galaxy", 0);
-            setTextureUnit(mainProgram, "colorMap", 1);
+            setUniforms(mainProgram, {
+                adiskNoiseLOD: adiskNoiseLod,
+                diskSamples: Math.round(6 + 18 * detailLevel),
+                traceStep: Number(shaderStepSize.toFixed(2)),
+                traceIterations: shaderTraceIterations
+            });
 
             if (!galaxyTex) galaxyTex = createGalaxyTexturePlaceholder();
             if (!colorTex) colorTex = createColorTexturePlaceholder();
@@ -769,32 +910,45 @@
         }
 
         onDetailProfileChanged = (profileChanged) => {
-            MAIN_STATIC_UNIFORMS.adiskNoiseLOD = adiskNoiseLod;
+            resetTiming();
             if (profileChanged && shaderSources) {
                 try {
-                    rebuildCompiledPrograms();
+                    selectPrograms();
                 } catch (err) {
                     console.error("Blackhole detail switch failed:", err);
                 }
-            } else if (mainProgram) {
-                gl.useProgram(mainProgram);
-                setUniforms(mainProgram, { adiskNoiseLOD: MAIN_STATIC_UNIFORMS.adiskNoiseLOD }, true);
             }
             requestLosslessSkybox();
         };
 
         // Keep the loading background visible until the scene draws.
         const loadScene = async () => {
-            const [mainSrcRaw, toneSrcRaw, vertSrcRaw, galaxyEquirect, colorMap] = await Promise.all([
+            const [mainSrcRaw, toneSrcRaw, vertSrcRaw, galaxyEquirect, colorMap, table] = await Promise.all([
                 loadText(`bhsim/shader/blackhole_main.frag?v=${MAIN_SHADER_VER}`),
                 loadText(`bhsim/shader/tonemapping.frag?v=${ASSET_VER}`),
                 loadText(`bhsim/shader/simple.vert?v=${ASSET_VER}`),
                 loadImageBitmap("bhsim/assets/skybox_nebula_dark/equirect-compact.webp"),
-                loadImageBitmap(`bhsim/assets/color_map.png?v=${ASSET_VER}`)
+                loadImageBitmap(`bhsim/assets/color_map.png?v=${ASSET_VER}`),
+                preferGeodesics && !JETS_ENABLED
+                    ? buildGeodesics(BH_PHYSICS_TUNING.diskInnerRadius, BH_PHYSICS_TUNING.diskOuterRadius)
+                        .catch(error => console.warn("Unable to build geodesics; using legacy rays.", error))
+                    : null
             ]);
             if (!contextLost) {
                 shaderSources = { mainSrcRaw, toneSrcRaw, vertSrcRaw };
-                rebuildCompiledPrograms();
+                if (table) {
+                    try {
+                        orbitTex = createOrbitTexture(table);
+                        selectPrograms();
+                        frameBudget = 1000 / 60;
+                    } catch (error) {
+                        console.warn("Geodesic rendering unavailable; using legacy rays.", error);
+                        if (orbitTex) gl.deleteTexture(orbitTex);
+                        orbitTex = null;
+                    }
+                }
+                if (!orbitTex) selectPrograms();
+                resize(true);
                 updateGalaxyTexture(galaxyTex, galaxyEquirect);
                 gl.bindTexture(gl.TEXTURE_2D, colorTex);
                 gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -803,9 +957,7 @@
                 skyboxReady = true;
                 requestLosslessSkybox();
                 sceneReady = true;
-                playback.removeAttribute("aria-disabled");
-                detailSettings.hidden = false;
-                setPlayback(playing);
+                syncRenderLoop();
             }
             galaxyEquirect.close?.();
             colorMap.close?.();
@@ -824,7 +976,7 @@
             if (detailApplyTimer) clearTimeout(detailApplyTimer);
             detailApplyTimer = window.setTimeout(() => {
                 detailApplyTimer = 0;
-                applyDetailLevel(previewLevel, true);
+                applyDetailLevel(previewLevel);
             }, DETAIL_APPLY_DEBOUNCE_MS);
         };
         detailSlider.addEventListener("input", (event) => {
@@ -833,10 +985,10 @@
         detailSlider.addEventListener("change", (event) => {
             if (detailApplyTimer) clearTimeout(detailApplyTimer);
             detailApplyTimer = 0;
-            applyDetailLevel(event.target.value, true);
+            applyDetailLevel(event.target.value);
         });
     }
-    applyDetailLevel(0, true);
+    applyDetailLevel(0);
 
     init().catch(useStillFrame);
 
