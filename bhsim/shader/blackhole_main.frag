@@ -160,13 +160,11 @@ vec3 panoramaColor(sampler2D tex, vec3 dir) {
   return texture(tex, uv).rgb;
 }
 
-vec3 accel(float h2, vec3 pos) {
-  float r2 = dot(pos, pos);
-  float r5 = pow(r2, 2.5);
-  vec3 acc = -1.5 * h2 * pos / r5 * 1.0;
+vec3 accel(float h2, vec3 pos, float r2) {
+  float r3 = r2 * sqrt(r2);
+  vec3 acc = -1.5 * h2 * pos / (r3 * r2);
   // Subtle frame-dragging-inspired perturbation around the spin axis.
   vec3 spinAxis = vec3(0.0, 1.0, 0.0);
-  float r3 = max(pow(r2, 1.5), EPSILON);
   acc += 0.006 * bhSpin * cross(spinAxis, pos) / r3;
   return acc;
 }
@@ -317,6 +315,11 @@ float novikovThorneFlux(float r, float rin) {
 }
 
 void adiskColor(vec3 pos, inout vec3 color, inout float alpha) {
+  // The density ellipsoid cannot contribute outside the disk's vertical extent.
+  if (abs(pos.y) >= adiskHeight) {
+    return;
+  }
+
   float innerRadius = max(2.6, diskInnerRadius);
   float outerRadius = max(innerRadius + 0.5, diskOuterRadius);
 
@@ -510,15 +513,14 @@ vec3 traceColor(vec3 pos, vec3 dir) {
 
   for (int i = 0; i < 220; i++) {
     if (renderBlackHole > 0.5) {
-      // If gravatational lensing is applied
-      if (gravatationalLensing > 0.5) {
-        vec3 acc = accel(h2, pos);
-        dir += acc;
+      // Reach event horizon
+      float r2 = dot(pos, pos);
+      if (r2 < 1.0) {
+        return color;
       }
 
-      // Reach event horizon
-      if (dot(pos, pos) < 1.0) {
-        return color;
+      if (gravatationalLensing > 0.5) {
+        dir += accel(h2, pos, r2);
       }
 
       float minDistance = INFINITY;

@@ -9,79 +9,54 @@
     <title>Blaž Škrlj</title>
     <!-- Favicon-->
     <link rel="icon" type="image/x-icon" href="assets/img/favicon.ico" />
-    <!-- Font Awesome icons (free version)-->
-    <script src="https://use.fontawesome.com/releases/v5.13.0/js/all.js" crossorigin="anonymous"></script>
-    <!-- Google fonts-->
-    <link href="https://fonts.googleapis.com/css2?family=Merriweather:wght@300;400;700&family=Merriweather+Sans:wght@400;700&display=swap" rel="stylesheet" />
-    <!-- Third party icon CSS-->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/jpswalsh/academicons@1/css/academicons.min.css">
-    <!-- Core theme CSS (includes Bootstrap)-->
-    <link href="css/styles.css?v=20260622-05" rel="stylesheet" />
+    <link href="css/styles.css?v=20261218-05" rel="stylesheet" />
     
     <!-- Google Analytics Script -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-8ZXGT0Q00H"></script>
     <script>
         window.dataLayer = window.dataLayer || [];
         function gtag() { dataLayer.push(arguments); }
         gtag('js', new Date());
         gtag('config', 'G-8ZXGT0Q00H');
+        window.addEventListener("load", () => {
+            const analytics = document.createElement("script");
+            analytics.src = "https://www.googletagmanager.com/gtag/js?id=G-8ZXGT0Q00H";
+            document.head.append(analytics);
+        }, { once: true });
     </script>
 
-    <style>
-        /* Simple avatar image wrapper for rectangular image */
-        .avatar-wrapper {
-            position: relative;
-            display: inline-block;
-            width: 140px;
-            height: 190px;
-        }
-
-        .avatar-img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            margin-bottom: 15px;
-        }
-    </style>
 </head>
 
-<body id="page-top">
+<body id="page-top" class="bh-static">
     <!-- Masthead Section -->
-    <canvas id="myCanvas" style="position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none;"></canvas>
+    <canvas id="myCanvas" aria-hidden="true"></canvas>
     <header class="masthead">
-        <div class="container h-100">
-            <div class="row h-100 align-items-center justify-content-center text-center">
-                <div class="col-lg-8 align-self-start">
-                    <button id="openProfileModal" class="bh-open-btn" type="button" data-modal-open aria-label="Blaž Škrlj"><span class="bh-name">Bla<span class="bh-reflect bh-reflect--a">ž</span> <span class="bh-reflect bh-reflect--b">Š</span>kr<span class="bh-reflect bh-reflect--c">lj</span></span></button>
-                </div>
-            </div>
-        </div>
+        <button id="openProfileModal" class="bh-open-btn" type="button">Blaž Škrlj</button>
     </header>
 
-    <div id="blazModal" class="bh-modal" aria-hidden="true" role="dialog" aria-modal="true">
+    <div id="blazModal" class="bh-modal" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="blazModalTitle" inert>
         <div class="bh-modal__backdrop" data-modal-close></div>
         <div class="bh-modal__dialog" role="document">
             <button class="bh-modal__close" type="button" aria-label="Close" data-modal-close>&times;</button>
             <div class="bh-modal__content">
                 <div class="bh-modal__media">
                     <div class="avatar-wrapper">
-                        <img src="assets/img/bw.jpg" alt="Avatar of Blaž Škrlj" class="img-fluid avatar-img">
+                        <template id="profilePortrait"><img src="assets/img/portrait.webp" alt="Avatar of Blaž Škrlj" class="avatar-img"></template>
                     </div>
                 </div>
                 <div class="bh-modal__body">
-                    <h2 class="bh-modal__title">Blaž Škrlj</h2>
+                    <h2 id="blazModalTitle" class="bh-modal__title">Blaž Škrlj</h2>
                     <p class="bh-modal__text">I'm a machine learning researcher/engineer interested in <i>supercomputing &cap; search &cap; learning</i>. Currently mostly focusing on large scale recommendation, representation learning and LLMs.</p>
                     <div class="social-buttons">
-                        <a class="btn btn-outline-light btn-social mx-1" href="https://github.com/SkBlaz" target="_blank" rel="noopener noreferrer" aria-label="GitHub"><i class="fab fa-fw fa-github"></i></a>
-                        <a class="btn btn-outline-light btn-social mx-1" href="https://scholar.google.si/citations?user=62cLf9AAAAAJ&hl=en" target="_blank" rel="noopener noreferrer" aria-label="Google Scholar"><i class="ai fa-fw ai-google-scholar-square"></i></a>
-                        <button id="openMailModal" class="btn btn-outline-light btn-social mx-1 bh-mail-trigger" type="button" aria-label="Email"><i class="fas fa-fw fa-envelope"></i></button>
+                        <a class="bh-social" href="https://github.com/SkBlaz" target="_blank" rel="noopener noreferrer">GitHub</a>
+                        <a class="bh-social" href="https://scholar.google.si/citations?user=62cLf9AAAAAJ&hl=en" target="_blank" rel="noopener noreferrer">Google Scholar</a>
+                        <button id="openMailModal" class="bh-social bh-mail-trigger" type="button">Email</button>
                     </div>
                 </div>
             </div>
         </div>
     </div>
 
-    <div id="mailModal" class="bh-modal bh-modal--mail" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Email">
+    <div id="mailModal" class="bh-modal bh-modal--mail" aria-hidden="true" role="dialog" aria-modal="true" aria-label="Email" inert>
         <div class="bh-modal__backdrop" data-mail-modal-close></div>
         <div class="bh-modal__dialog bh-modal__dialog--mail" role="document">
             <button class="bh-modal__close" type="button" aria-label="Close" data-mail-modal-close>&times;</button>
@@ -90,14 +65,16 @@
         </div>
     </div>
 
-    <div class="bh-detail-control" aria-label="Detail control">
-        <label class="bh-detail-control__label" for="detailSlider">detail</label>
-        <input id="detailSlider" class="bh-detail-control__slider" type="range" min="0" max="1" step="0.01" value="0" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0">
-        <span id="detailValue" class="bh-detail-control__value">0</span>
+    <div class="bh-detail-control" hidden>
+        <button id="animationPlayback" class="bh-playback" type="button" aria-disabled="true">Loading animation…</button>
+        <div id="detailSettings" class="bh-detail-settings" hidden>
+            <label class="bh-detail-control__label" for="detailSlider">detail</label>
+            <input id="detailSlider" class="bh-detail-control__slider" type="range" min="0" max="1" step="0.01" value="0" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0">
+            <span id="detailValue" class="bh-detail-control__value">0</span>
+        </div>
     </div>
 
-    <!-- Core theme JS-->
-    <script src="js/scripts.js?v=20260208-80"></script>
+    <script defer src="js/scripts.js?v=20261218-05"></script>
     <script>
         (function () {
             const modal = document.getElementById("blazModal");
@@ -105,11 +82,12 @@
             const mailAddress = document.getElementById("mailAddress");
             const openBtn = document.getElementById("openProfileModal");
             const openMailBtn = document.getElementById("openMailModal");
-            if (!modal || !openBtn) return;
-            const BUTTON_REVEAL_DELAY_MS = 5000;
+            const portrait = document.getElementById("profilePortrait");
+            const masthead = openBtn.closest("header");
+            const detailControl = document.querySelector(".bh-detail-control");
 
             const closeElements = modal.querySelectorAll("[data-modal-close]");
-            const mailCloseElements = mailModal ? mailModal.querySelectorAll("[data-mail-modal-close]") : [];
+            const mailCloseElements = mailModal.querySelectorAll("[data-mail-modal-close]");
 
             function seedMailLetters() {
                 if (!mailAddress || mailAddress.dataset.chaosReady === "true") return;
@@ -133,62 +111,75 @@
                 mailAddress.dataset.chaosReady = "true";
             }
 
+            function showDialog(dialog) {
+                dialog.classList.add("is-open");
+                dialog.setAttribute("aria-hidden", "false");
+                dialog.inert = false;
+                dialog.querySelector(".bh-modal__close").focus();
+            }
+
+            function hideDialog(dialog) {
+                dialog.inert = true;
+                dialog.setAttribute("aria-hidden", "true");
+                dialog.classList.remove("is-open");
+            }
+
             function openModal() {
-                modal.classList.add("is-open");
-                modal.setAttribute("aria-hidden", "false");
+                if (modal.classList.contains("is-open")) return;
+                if (portrait.isConnected) portrait.replaceWith(portrait.content);
                 document.body.classList.add("modal-open");
+                showDialog(modal);
+                masthead.inert = true;
+                detailControl.inert = true;
             }
 
             function openMailModal() {
-                if (!mailModal) return;
                 seedMailLetters();
-                mailModal.classList.add("is-open");
-                mailModal.setAttribute("aria-hidden", "false");
-                document.body.classList.add("modal-open");
+                showDialog(mailModal);
+                modal.inert = true;
+                modal.setAttribute("aria-hidden", "true");
             }
 
             function closeMailModal() {
-                if (!mailModal) return;
-                mailModal.classList.remove("is-open");
-                mailModal.setAttribute("aria-hidden", "true");
-                if (!modal.classList.contains("is-open")) {
-                    document.body.classList.remove("modal-open");
-                }
+                modal.inert = false;
+                modal.setAttribute("aria-hidden", "false");
+                openMailBtn.focus();
+                hideDialog(mailModal);
             }
 
             function closeModal() {
-                closeMailModal();
-                modal.classList.remove("is-open");
-                modal.setAttribute("aria-hidden", "true");
+                masthead.inert = false;
+                detailControl.inert = false;
+                openBtn.focus();
+                hideDialog(modal);
                 document.body.classList.remove("modal-open");
             }
 
             window.blazOpenModal = openModal;
-            openBtn.classList.remove("is-visible");
-            openBtn.setAttribute("aria-hidden", "true");
-            openBtn.tabIndex = -1;
-            openBtn.style.opacity = "0";
-            openBtn.style.pointerEvents = "none";
-            openBtn.style.transform = "translateY(14px)";
-            window.setTimeout(() => {
-                openBtn.classList.add("is-visible");
-                openBtn.removeAttribute("aria-hidden");
-                openBtn.tabIndex = 0;
-                openBtn.style.opacity = "1";
-                openBtn.style.pointerEvents = "auto";
-                openBtn.style.transform = "translateY(0)";
-            }, BUTTON_REVEAL_DELAY_MS);
             openBtn.addEventListener("click", openModal);
-            if (openMailBtn) openMailBtn.addEventListener("click", openMailModal);
+            openMailBtn.addEventListener("click", openMailModal);
             closeElements.forEach((el) => el.addEventListener("click", closeModal));
             mailCloseElements.forEach((el) => el.addEventListener("click", closeMailModal));
             document.addEventListener("keydown", (evt) => {
-                if (evt.key !== "Escape") return;
-                if (mailModal && mailModal.classList.contains("is-open")) {
-                    closeMailModal();
-                    return;
+                if (!modal.classList.contains("is-open")) return;
+                const mailOpen = mailModal.classList.contains("is-open");
+
+                if (evt.key === "Escape") {
+                    if (mailOpen) closeMailModal();
+                    else closeModal();
+                } else if (evt.key === "Tab") {
+                    const dialog = mailOpen ? mailModal : modal;
+                    const controls = dialog.querySelectorAll("button, a[href]");
+                    const first = controls[0];
+                    const last = controls[controls.length - 1];
+                    if (evt.shiftKey && document.activeElement === first) {
+                        evt.preventDefault();
+                        last.focus();
+                    } else if (!evt.shiftKey && document.activeElement === last) {
+                        evt.preventDefault();
+                        first.focus();
+                    }
                 }
-                closeModal();
             });
         })();
     </script>

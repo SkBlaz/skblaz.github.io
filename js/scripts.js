@@ -1,9 +1,27 @@
 // Black hole background (WebGL2) using trimmed Blackhole shaders/assets
 // --------------------------------------------------------------------
 
-(() => {
+(function startBlackHole() {
     const canvas = document.getElementById("myCanvas");
     if (!canvas) return;
+
+    const playback = document.getElementById("animationPlayback");
+    const detailSettings = document.getElementById("detailSettings");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+    if (reducedMotion.matches) {
+        reducedMotion.addEventListener("change", startBlackHole, { once: true });
+        return;
+    }
+
+    playback.closest(".bh-detail-control").hidden = false;
+
+    function showUnavailable() {
+        playback.setAttribute("aria-disabled", "true");
+        playback.textContent = "Animation unavailable";
+        detailSettings.hidden = true;
+        document.body.classList.add("bh-static", "bh-show-still");
+    }
 
     const gl = canvas.getContext("webgl2", {
         antialias: false,
@@ -14,7 +32,7 @@
     });
 
     if (!gl) {
-        canvas.style.background = "black";
+        showUnavailable();
         return;
     }
 
@@ -93,6 +111,7 @@
     let quad = null;
     let rafId = 0;
     let contextLost = false;
+    let renderFailed = false;
 
     let texMain = null;
     let fboMain = null;
@@ -100,7 +119,6 @@
     let galaxyTex = null;
     let colorTex = null;
 
-    let errorOverlay = null;
     const uniformCache = new WeakMap();
     const uniformValueCache = new WeakMap();
     let onDetailProfileChanged = null;
@@ -171,24 +189,16 @@
         }
     }
 
-    function showError(message) {
-        if (!errorOverlay) {
-            errorOverlay = document.createElement("pre");
-            errorOverlay.style.position = "fixed";
-            errorOverlay.style.left = "12px";
-            errorOverlay.style.top = "12px";
-            errorOverlay.style.right = "12px";
-            errorOverlay.style.maxHeight = "45vh";
-            errorOverlay.style.overflow = "auto";
-            errorOverlay.style.background = "rgba(0,0,0,0.75)";
-            errorOverlay.style.color = "#ffccaa";
-            errorOverlay.style.padding = "10px 12px";
-            errorOverlay.style.fontSize = "12px";
-            errorOverlay.style.zIndex = "9999";
-            errorOverlay.style.border = "1px solid rgba(255,204,170,0.35)";
-            document.body.appendChild(errorOverlay);
-        }
-        errorOverlay.textContent = message;
+    function stopRenderLoop() {
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = 0;
+    }
+
+    function useStillFrame(error) {
+        console.error("Blackhole rendering failed:", error);
+        renderFailed = true;
+        stopRenderLoop();
+        showUnavailable();
     }
 
     function loadText(url) {
@@ -435,11 +445,14 @@
         width = Math.max(1, Math.floor(window.innerWidth * dpr));
         height = Math.max(1, Math.floor(window.innerHeight * dpr));
 
-        canvas.width = width;
-        canvas.height = height;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
 
-        renderW = Math.max(2, Math.floor(width * renderScale));
-        renderH = Math.max(2, Math.floor(height * renderScale));
+        const nextRenderW = Math.max(2, Math.floor(width * renderScale));
+        const nextRenderH = Math.max(2, Math.floor(height * renderScale));
+        if (nextRenderW === renderW && nextRenderH === renderH) return;
+        renderW = nextRenderW;
+        renderH = nextRenderH;
 
         if (texMain) gl.deleteTexture(texMain);
         if (fboMain) gl.deleteFramebuffer(fboMain);
@@ -449,7 +462,8 @@
     }
 
     async function init() {
-            const ASSET_VER = "20260209-84";
+        const ASSET_VER = "20260209-84";
+        const MAIN_SHADER_VER = "20261218-01";
 
         const CAMERA_TUNING = {
             approachStart: 1.0,
@@ -530,63 +544,23 @@
             jetStrength: 0.0
         };
         const toneFrameUniforms = { resolution: [0, 0] };
-        const quickFrameUniforms = { resolution: [0, 0], time: 0.0 };
 
-        const QUICK_VERT = `#version 300 es
-        precision highp float;
-        layout(location = 0) in vec3 position;
-        out vec2 uv;
-        void main() {
-            uv = (position.xy + 1.0) * 0.5;
-            gl_Position = vec4(position, 1.0);
-        }`;
-
-        const QUICK_FRAG = `#version 300 es
-        precision highp float;
-        in vec2 uv;
-        layout(location = 0) out vec4 fragColor;
-        uniform float time;
-        uniform vec2 resolution;
-        void main() {
-            vec2 p = uv - 0.5;
-            p.x *= resolution.x / max(resolution.y, 1.0);
-            float r = length(p);
-            float ring = smoothstep(0.32, 0.28, r) - smoothstep(0.42, 0.38, r);
-            float core = smoothstep(0.18, 0.04, r);
-            float flicker = 0.85 + 0.15 * sin(time * 0.9);
-            vec3 base = vec3(0.01, 0.01, 0.01);
-            vec3 warm = vec3(0.35, 0.22, 0.1);
-            vec3 col = base + warm * (core * 0.9 + ring * 0.7) * flicker;
-            fragColor = vec4(col, 1.0);
-        }`;
-
-        const quickProgram = createProgram(QUICK_VERT, QUICK_FRAG);
         const modal = document.getElementById("blazModal");
-        let isPaused = false;
-        if (modal) {
-            const syncPauseState = () => {
-                isPaused = modal.classList.contains("is-open");
-            };
-            syncPauseState();
-            const observer = new MutationObserver(syncPauseState);
-            observer.observe(modal, { attributes: true, attributeFilter: ["class"] });
-        }
-
         quad = setupQuad();
         resize();
         window.addEventListener("resize", resize);
 
         let lastFrameTime = 0;
         let lastPerfCheck = 0;
+        let animationTime = 0;
+        let playing = true;
+        let sceneReady = false;
+        let revealOnFrame = true;
         let smoothedFrameMs = 1000 / TARGET_FPS;
         const frameBudget = 1000 / TARGET_FPS;
         const minFrameMs = 1000 / TARGET_FPS;
         function render(time) {
             if (contextLost) {
-                return;
-            }
-            if (isPaused) {
-                rafId = requestAnimationFrame(render);
                 return;
             }
             if (time - lastFrameTime < minFrameMs) {
@@ -606,22 +580,10 @@
                     resize();
                 }
             }
-            const t = time * 0.001;
+            animationTime += frameDelta;
+            const t = animationTime * 0.001;
             gl.disable(gl.DEPTH_TEST);
             gl.bindVertexArray(quad);
-
-            if (!mainProgram || !toneProgram) {
-                gl.useProgram(quickProgram);
-                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-                gl.viewport(0, 0, width, height);
-                quickFrameUniforms.resolution[0] = width;
-                quickFrameUniforms.resolution[1] = height;
-                quickFrameUniforms.time = t;
-                setUniforms(quickProgram, quickFrameUniforms);
-                gl.drawArrays(gl.TRIANGLES, 0, 6);
-                rafId = requestAnimationFrame(render);
-                return;
-            }
 
             // 1) Main black hole render to lower-res target
             gl.useProgram(mainProgram);
@@ -674,17 +636,53 @@
             bindTextureUnit(0, gl.TEXTURE_2D, texMain);
             gl.drawArrays(gl.TRIANGLES, 0, 6);
 
+            if (revealOnFrame) {
+                document.body.classList.remove("bh-static", "bh-show-still");
+                revealOnFrame = false;
+            }
             rafId = requestAnimationFrame(render);
         }
 
-        rafId = requestAnimationFrame(render);
+        function syncRenderLoop() {
+            if (!sceneReady || contextLost || renderFailed) return;
+            if (!playing || document.hidden || modal?.classList.contains("is-open")) {
+                stopRenderLoop();
+            } else if (!rafId) {
+                lastFrameTime = performance.now();
+                lastPerfCheck = lastFrameTime;
+                rafId = requestAnimationFrame(render);
+            }
+        }
+
+        function setPlayback(nextPlaying) {
+            playing = nextPlaying;
+            if (sceneReady) playback.textContent = playing ? "Pause animation" : "Resume animation";
+            if (!playing) {
+                revealOnFrame = true;
+                document.body.classList.add("bh-static", "bh-show-still");
+            }
+            syncRenderLoop();
+        }
+
+        playback.addEventListener("click", () => {
+            if (playback.getAttribute("aria-disabled") !== "true") setPlayback(!playing);
+        });
+        if (modal) {
+            const observer = new MutationObserver(syncRenderLoop);
+            observer.observe(modal, { attributes: true, attributeFilter: ["class"] });
+        }
+        document.addEventListener("visibilitychange", syncRenderLoop);
+        reducedMotion.addEventListener("change", (event) => {
+            if (event.matches) setPlayback(false);
+        });
 
         const TONE_PATCH = [
             "fragColor.rgb = pow(fragColor.rgb, vec3(1.0 / gamma));"
         ].join("\n");
         const DISK_SAMPLE_BLOCK_RE = /if\s*\(\s*adiskEnabled\s*>\s*0\.5\s*\)\s*\{\s*adiskColor\(\s*pos\s*,\s*color\s*,\s*alpha\s*\)\s*;\s*jetColor\(\s*pos\s*,\s*color\s*,\s*alpha\s*\)\s*;\s*\}/;
         let shaderSources = null;
-        let texturesLoadStarted = false;
+        let skyboxReady = false;
+        let losslessSkyboxRequested = false;
 
         function buildMainShaderSource(mainSrcRaw) {
             let mainSrc = toGLSL300(mainSrcRaw, true);
@@ -731,27 +729,43 @@
             if (!shaderSources) return;
 
             const mainSrc = buildMainShaderSource(shaderSources.mainSrcRaw);
-            const toneSrc = buildToneShaderSource(shaderSources.toneSrcRaw);
             const vertSrc = toGLSL300(shaderSources.vertSrcRaw, false);
             const nextMainProgram = createProgram(vertSrc, mainSrc);
-            const nextToneProgram = createProgram(vertSrc, toneSrc);
+            if (!toneProgram) {
+                try {
+                    toneProgram = createProgram(vertSrc, buildToneShaderSource(shaderSources.toneSrcRaw));
+                } catch (err) {
+                    gl.deleteProgram(nextMainProgram);
+                    throw err;
+                }
+                gl.useProgram(toneProgram);
+                setUniforms(toneProgram, TONE_STATIC_UNIFORMS, true);
+                setTextureUnit(toneProgram, "texture0", 0);
+            }
 
             if (mainProgram) gl.deleteProgram(mainProgram);
-            if (toneProgram) gl.deleteProgram(toneProgram);
             mainProgram = nextMainProgram;
-            toneProgram = nextToneProgram;
 
             MAIN_STATIC_UNIFORMS.adiskNoiseLOD = adiskNoiseLod;
             gl.useProgram(mainProgram);
             setUniforms(mainProgram, MAIN_STATIC_UNIFORMS, true);
             setTextureUnit(mainProgram, "galaxy", 0);
             setTextureUnit(mainProgram, "colorMap", 1);
-            gl.useProgram(toneProgram);
-            setUniforms(toneProgram, TONE_STATIC_UNIFORMS, true);
-            setTextureUnit(toneProgram, "texture0", 0);
 
             if (!galaxyTex) galaxyTex = createGalaxyTexturePlaceholder();
             if (!colorTex) colorTex = createColorTexturePlaceholder();
+        }
+
+        function requestLosslessSkybox() {
+            if (detailLevel !== 1 || !skyboxReady || losslessSkyboxRequested || contextLost) return;
+            losslessSkyboxRequested = true;
+            loadImageBitmap("bhsim/assets/skybox_nebula_dark/equirect.webp").then((image) => {
+                if (!contextLost) updateGalaxyTexture(galaxyTex, image);
+                image.close?.();
+            }).catch((err) => {
+                losslessSkyboxRequested = false;
+                console.error("Blackhole lossless skybox load failed:", err);
+            });
         }
 
         onDetailProfileChanged = (profileChanged) => {
@@ -766,48 +780,38 @@
                 gl.useProgram(mainProgram);
                 setUniforms(mainProgram, { adiskNoiseLOD: MAIN_STATIC_UNIFORMS.adiskNoiseLOD }, true);
             }
+            requestLosslessSkybox();
         };
 
-        // Load and compile the full shaders in the background (defer to avoid blocking startup).
-        const loadFullShaders = async () => {
-            const [mainSrcRaw, toneSrcRaw, vertSrcRaw] = await Promise.all([
-                loadText(`bhsim/shader/blackhole_main.frag?v=${ASSET_VER}`),
+        // Keep the loading background visible until the scene draws.
+        const loadScene = async () => {
+            const [mainSrcRaw, toneSrcRaw, vertSrcRaw, galaxyEquirect, colorMap] = await Promise.all([
+                loadText(`bhsim/shader/blackhole_main.frag?v=${MAIN_SHADER_VER}`),
                 loadText(`bhsim/shader/tonemapping.frag?v=${ASSET_VER}`),
-                loadText(`bhsim/shader/simple.vert?v=${ASSET_VER}`)
+                loadText(`bhsim/shader/simple.vert?v=${ASSET_VER}`),
+                loadImageBitmap("bhsim/assets/skybox_nebula_dark/equirect-compact.webp"),
+                loadImageBitmap(`bhsim/assets/color_map.png?v=${ASSET_VER}`)
             ]);
-            shaderSources = { mainSrcRaw, toneSrcRaw, vertSrcRaw };
-            rebuildCompiledPrograms();
-
-            if (texturesLoadStarted) return;
-            texturesLoadStarted = true;
-
-            // Load actual textures in the background and swap them in.
-            (async () => {
-                const [galaxyEquirect, colorMap] = await Promise.all([
-                    loadImageBitmap(`bhsim/assets/skybox_nebula_dark/equirect.png?v=${ASSET_VER}`),
-                    loadImageBitmap(`bhsim/assets/color_map.png?v=${ASSET_VER}`)
-                ]);
-
+            if (!contextLost) {
+                shaderSources = { mainSrcRaw, toneSrcRaw, vertSrcRaw };
+                rebuildCompiledPrograms();
                 updateGalaxyTexture(galaxyTex, galaxyEquirect);
                 gl.bindTexture(gl.TEXTURE_2D, colorTex);
                 gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
                 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, colorMap);
                 gl.bindTexture(gl.TEXTURE_2D, null);
-            })().catch((err) => {
-                console.error("Blackhole texture load failed:", err);
-            });
+                skyboxReady = true;
+                requestLosslessSkybox();
+                sceneReady = true;
+                playback.removeAttribute("aria-disabled");
+                detailSettings.hidden = false;
+                setPlayback(playing);
+            }
+            galaxyEquirect.close?.();
+            colorMap.close?.();
         };
 
-        const deferLoad = () => loadFullShaders().catch((err) => {
-            console.error("Blackhole shader load failed:", err);
-            showError(`Blackhole init failed:\n${err}`);
-        });
-
-        if (typeof requestIdleCallback === "function") {
-            requestIdleCallback(deferLoad, { timeout: 2000 });
-        } else {
-            setTimeout(deferLoad, 800);
-        }
+        await loadScene();
     }
 
     syncDetailControlUI();
@@ -834,26 +838,13 @@
     }
     applyDetailLevel(0, true);
 
-    init().catch((err) => {
-        console.error("Blackhole init failed:", err);
-        if (err && String(err).includes("cross-origin")) {
-            const protocolHint = location.protocol === "file:"
-                ? " (Tip: open via a local server or GitHub Pages, not file://)"
-                : "";
-            showError(`Blackhole init failed:\n${err}${protocolHint}`);
-        } else {
-            showError(`Blackhole init failed:\n${err}`);
-        }
-        canvas.style.background = "black";
-    });
+    init().catch(useStillFrame);
 
     canvas.addEventListener("webglcontextlost", (event) => {
         event.preventDefault();
         contextLost = true;
-        if (rafId) {
-            cancelAnimationFrame(rafId);
-            rafId = 0;
-        }
+        stopRenderLoop();
+        showUnavailable();
     }, false);
 
     // Rebuild all resources via full page state reload.
