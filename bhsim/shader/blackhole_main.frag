@@ -26,6 +26,8 @@ uniform float camDistance = 15.0;
 uniform float camHeight = 0.0;
 uniform float camOrbitPhase = 0.0;
 uniform float camOrbitMix = 0.0;
+uniform float traceStep = 0.1;
+uniform float traceIterations = 220.0;
 
 uniform float adiskEnabled = 1.0;
 uniform float adiskParticle = 1.0;
@@ -43,6 +45,13 @@ uniform float bhSpin = 0.0;
 uniform float diskInnerRadius = 2.6;
 uniform float diskOuterRadius = 12.0;
 uniform float diskOpacity = 1.0;
+
+#ifdef SCHWARZSCHILD
+uniform highp sampler2D orbits;
+uniform float diskSamples;
+float axialMomentum;
+float observerLapse;
+#endif
 
 struct Ring {
   vec3 center;
@@ -160,13 +169,11 @@ vec3 panoramaColor(sampler2D tex, vec3 dir) {
   return texture(tex, uv).rgb;
 }
 
-vec3 accel(float h2, vec3 pos) {
-  float r2 = dot(pos, pos);
-  float r5 = pow(r2, 2.5);
-  vec3 acc = -1.5 * h2 * pos / r5 * 1.0;
+vec3 accel(float h2, vec3 pos, float r2) {
+  float r3 = r2 * sqrt(r2);
+  vec3 acc = -1.5 * h2 * pos / (r3 * r2);
   // Subtle frame-dragging-inspired perturbation around the spin axis.
   vec3 spinAxis = vec3(0.0, 1.0, 0.0);
-  float r3 = max(pow(r2, 1.5), EPSILON);
   acc += 0.006 * bhSpin * cross(spinAxis, pos) / r3;
   return acc;
 }
@@ -310,15 +317,28 @@ vec3 suppressWarmArtifacts(vec3 c) {
   return mix(c, cooled, warmMask * 0.92);
 }
 
-float novikovThorneFlux(float r, float rin) {
-  float x = max(r / max(rin, EPSILON), 1.0001);
-  float term = max(1.0 - sqrt(1.0 / x), 0.0);
-  return pow(x, -3.0) * term;
+#ifdef SCHWARZSCHILD
+float orbitNoise(float radius, float azimuth, float latitude, float age, float omega) {
+  float phase = azimuth + age * omega;
+  // Embed the angle on a circle so the pattern joins across atan's branch cut.
+  vec3 p = vec3(radius, 2.0 * cos(phase), 2.0 * sin(phase) + latitude);
+  float noise = 0.5 + 0.5 * snoise(p * adiskNoiseScale);
+  if (adiskNoiseLOD >= 2.0) noise *= 0.5 + 0.5 * snoise(p * (4.0 * adiskNoiseScale));
+  return noise;
 }
+#endif
 
-void adiskColor(vec3 pos, inout vec3 color, inout float alpha) {
+void adiskColor(vec3 pos, vec3 toObserver, float pathLength, inout vec3 color, float alpha) {
+  // The density ellipsoid cannot contribute outside the disk's vertical extent.
+  if (abs(pos.y) >= adiskHeight) {
+    return;
+  }
+
   float innerRadius = max(2.6, diskInnerRadius);
   float outerRadius = max(innerRadius + 0.5, diskOuterRadius);
+
+  float r = length(pos);
+  if (r <= innerRadius * 1.02 || r >= outerRadius) return;
 
   // Density linearly decreases as the distance to the blackhole center
   // increases.
@@ -331,21 +351,16 @@ void adiskColor(vec3 pos, inout vec3 color, inout float alpha) {
   density *= pow(1.0 - abs(pos.y) / adiskHeight, adiskDensityV);
 
   // ISCO-like cutoff to keep the inner disk physically plausible.
-  density *= smoothstep(innerRadius, innerRadius * 1.1, length(pos));
+  density *= smoothstep(innerRadius, innerRadius * 1.1, r);
   // Keep a visible hot rim while still avoiding a flat inner blob.
-  density *= smoothstep(innerRadius * 1.02, innerRadius * 1.65, length(pos));
+  density *= smoothstep(innerRadius * 1.02, innerRadius * 1.65, r);
 
   // Avoid the shader computation when density is very small.
   if (density < 0.001) {
     return;
   }
 
-  vec3 sphericalCoord = toSpherical(pos);
-
-  // Scale the rho and phi so that the particales appear to be at the correct
-  // scale visually.
-  sphericalCoord.y *= 2.0;
-  sphericalCoord.z *= 4.0;
+  vec3 sphericalCoord = vec3(r, 2.0 * atan(pos.z, pos.x), 4.0 * asin(pos.y / r));
 
   density *= 1.0 / pow(sphericalCoord.x, adiskDensityH);
   density *= 6000.0;
@@ -356,26 +371,41 @@ void adiskColor(vec3 pos, inout vec3 color, inout float alpha) {
     return;
   }
 
+#ifdef SCHWARZSCHILD
+  // Keplerian angular velocity, normalized at r=6. Crossfade two staggered
+  // patterns so differential rotation never winds the noise below pixel scale.
+  float omega = adiskSpeed * pow(6.0 / r, 1.5);
+  float age = mod(time, 16.0);
+  float azimuth = sphericalCoord.y * 0.5;
+  float noise = mix(orbitNoise(r, azimuth, sphericalCoord.z, age, omega),
+                    orbitNoise(r, azimuth, sphericalCoord.z, mod(age + 8.0, 16.0), omega),
+                    smoothstep(0.0, 8.0, abs(age - 8.0)));
+#else
   float noise = 1.0;
   for (int i = 0; i < int(adiskNoiseLOD); i++) {
-    noise *= 0.5 * snoise(sphericalCoord * pow(float(i), 2.0) * adiskNoiseScale) + 0.5;
+    noise *= 0.5 * snoise(sphericalCoord * pow(float(i + 1), 2.0) * adiskNoiseScale) + 0.5;
     if (i % 2 == 0) {
       sphericalCoord.y += time * adiskSpeed;
     } else {
       sphericalCoord.y -= time * adiskSpeed;
     }
   }
+#endif
 
-  float r = max(length(pos), innerRadius);
   float radialT = clamp((r - innerRadius) / (outerRadius - innerRadius), 0.0, 1.0);
   vec3 dustColor = texture(colorMap, vec2(radialT, 0.5)).rgb;
+#ifdef SCHWARZSCHILD
+  float swirlBand = 0.5 + 0.5 * sin(4.0 * azimuth + sphericalCoord.z * 0.45 + time * 1.31);
+  float amberBand = 0.5 + 0.5 * sin(3.0 * azimuth - sphericalCoord.z * 0.60 + time * 1.305);
+#else
   float swirlBand =
       0.5 + 0.5 * sin(sphericalCoord.y * 1.7 + sphericalCoord.z * 0.45 + time * 0.8);
+  float amberBand =
+      0.5 + 0.5 * sin(sphericalCoord.y * 1.35 - sphericalCoord.z * 0.60 + time * 0.90);
+#endif
   float coolMask = smoothstep(0.25, 0.85, radialT);
   float spiralMask =
       smoothstep(0.62, 0.98, swirlBand * (0.65 + 0.35 * abs(noise)));
-  float amberBand =
-      0.5 + 0.5 * sin(sphericalCoord.y * 1.35 - sphericalCoord.z * 0.60 + time * 0.90);
   float amberMask = smoothstep(0.38, 0.96, amberBand);
   vec3 warmTint = vec3(1.74, 1.24, 0.50);
   vec3 coolTint = vec3(0.62, 0.82, 1.12);
@@ -395,11 +425,13 @@ void adiskColor(vec3 pos, inout vec3 color, inout float alpha) {
       smoothstep(0.78, 1.0, abs(noise)) * (0.11 + 0.14 * (1.0 - radialT));
   dustColor += tint * sparkle;
 
-  // Novikov-Thorne-inspired thin-disk emissivity and color correction factor.
-  float ntFlux = novikovThorneFlux(r, innerRadius);
-  float tEff = pow(max(ntFlux, 0.0), 0.25);
-  float colorCorr = 1.65;
-  float tColor = clamp(tEff * colorCorr * 2.8, 0.0, 1.0);
+  // Thin-disk flux peaks at r/rin = 49/36. From 1.02 to 4.1 the
+  // color-corrected temperature saturates the palette, but the gain still varies.
+  float u = innerRadius / r;
+  float ntFlux = u * u * u * (1.0 - sqrt(u));
+  const float colorCorr = 1.65;
+  float tColor = outerRadius <= 4.1 * innerRadius
+      ? 1.0 : min(1.0, sqrt(sqrt(ntFlux)) * colorCorr * 2.8);
   vec3 bbColor = texture(colorMap, vec2(tColor, 0.5)).rgb;
   float intensityCorr = ntFlux / pow(colorCorr, 4.0);
   float thermalGain = 4.2 * pow(max(intensityCorr, 1e-4), 0.55);
@@ -407,28 +439,55 @@ void adiskColor(vec3 pos, inout vec3 color, inout float alpha) {
   dustColor = mix(dustColor, bbColor, 0.58);
   dustColor = mix(vec3(dot(dustColor, vec3(0.2126, 0.7152, 0.0722))), dustColor,
                   0.93);
-  float warmBand = exp(-pow((tColor - 0.58) / 0.22, 2.0));
+  float warmOffset = (tColor - 0.58) / 0.22;
+  float warmBand = exp(-warmOffset * warmOffset);
   dustColor = mix(dustColor, dustColor * vec3(1.26, 1.13, 0.68), 0.58 * warmBand);
-  float innerHot = exp(-pow((radialT - 0.06) / 0.08, 2.0));
+  float hotOffset = (radialT - 0.06) / 0.08;
+  float innerHot = exp(-hotOffset * hotOffset);
   float hotStructure = smoothstep(0.45, 0.95, amberMask * (0.65 + 0.35 * abs(noise)));
   dustColor += vec3(2.30, 1.55, 0.36) * innerHot * hotStructure * 0.56;
   dustColor *= thermalGain;
 
-  // Mild relativistic beaming and gravitational redshift approximation.
   float rxy = max(length(pos.xz), EPSILON);
+#ifdef SCHWARZSCHILD
+  // Circular geodesic speed in the local static frame; the conserved angular
+  // momentum gives the line-of-sight component even for higher-order images.
+  float lapse = sqrt(1.0 - 1.0 / r);
+  float beta = sqrt(0.5 / (r - 1.0));
+  float mu = clamp(axialMomentum * lapse / rxy, -1.0, 1.0);
+  float shift = lapse * sqrt(1.0 - beta * beta) / (observerLapse * (1.0 - beta * mu));
+#else
   vec3 tangential = vec3(-pos.z / rxy, 0.0, pos.x / rxy);
   float betaBase = sqrt(clamp(0.5 / max(r, innerRadius + EPSILON), 0.0, 0.68));
   float beta = clamp(betaBase * (1.0 + 0.06 * bhSpin), 0.0, 0.68);
   float gamma = inversesqrt(max(1.0 - beta * beta, 0.1));
-  vec3 toObserver = normalize(-pos);
   float doppler = 1.0 / max(gamma * (1.0 - dot(beta * tangential, toObserver)), 0.3);
   float gravShift = sqrt(max(1.0 - 1.0 / max(r, 1.001), 0.06));
   float shift = clamp(doppler * gravShift, 0.6, 1.4);
+#endif
   float beaming = pow(shift, 1.7);
   float emissionProfile = 0.34 + 2.25 * pow(1.0 - radialT, 0.62);
   float noiseAmp = mix(0.64, 1.0, abs(noise));
 
-  color += density * adiskLit * dustColor * alpha * noiseAmp * beaming * diskOpacity * emissionProfile;
+  // Preserve the original low-detail exposure (one sample per 0.36 units).
+  color += density * adiskLit * dustColor * alpha * noiseAmp * beaming * diskOpacity * emissionProfile * (pathLength / 0.36);
+}
+
+void sampleDiskSegment(vec3 start, vec3 end, inout vec3 color, float alpha) {
+  if (min(start.y, end.y) >= adiskHeight || max(start.y, end.y) <= -adiskHeight) return;
+
+  // Clip to the thin disk before sampling, even if both endpoints are outside.
+  vec3 delta = end - start;
+  float enter = 0.0;
+  float exitT = 1.0;
+  if (abs(delta.y) > EPSILON) {
+    float a = (-adiskHeight - start.y) / delta.y;
+    float b = (adiskHeight - start.y) / delta.y;
+    enter = max(0.0, min(a, b));
+    exitT = min(1.0, max(a, b));
+  }
+  vec3 midpoint = start + delta * (0.5 * (enter + exitT));
+  adiskColor(midpoint, -normalize(delta), length(delta) * (exitT - enter), color, alpha);
 }
 
 void jetColor(vec3 pos, inout vec3 color, inout float alpha) {
@@ -497,28 +556,126 @@ vec3 sampleGalaxySeamless(vec3 dir) {
   return clamp(nebula, vec3(0.0), vec3(5.0));
 }
 
+#ifdef SCHWARZSCHILD
+// Integrate from infinity to the observer, not through the strong field.
+// Six-point Gauss-Legendre with u = t(2-t) resolves grazing camera rays.
+float cameraAngle(float w, float invR) {
+  const vec3 nodes = vec3(0.2386191861, 0.6612093865, 0.9324695142);
+  const vec3 weights = vec3(0.4679139346, 0.3607615730, 0.1713244924);
+  vec3 a = 0.5 * (1.0 + nodes);
+  vec3 b = 1.0 - a;
+  vec3 u = 1.0 - a * a;
+  vec3 v = 1.0 - b * b;
+  vec3 f = a * inversesqrt(1.0 - w * w * u * u * (1.0 - invR * u));
+  vec3 g = b * inversesqrt(1.0 - w * w * v * v * (1.0 - invR * v));
+  return w * dot(weights, f + g);
+}
+
+vec3 arcPoint(vec2 uv, vec3 axisX, vec3 axisY) {
+  vec2 p = textureLod(orbits, uv, 0.0).rg;
+  return p.x * axisX + p.y * axisY;
+}
+
+void diskArc(float column, vec3 axisX, vec3 axisY, bool incoming,
+             vec3 camera, inout vec3 color) {
+  float texel = 1.0 / float(textureSize(orbits, 0).y);
+  float outer = 1.5 * texel;
+  float inner = 1.0 - 0.5 * texel;
+  float start = incoming ? outer : inner;
+  float end = incoming ? inner : outer;
+  vec3 p = arcPoint(vec2(column, start), axisX, axisY);
+  vec3 last = arcPoint(vec2(column, end), axisX, axisY);
+  // A short arc curves toward the equator, so its minimum absolute
+  // height is at an endpoint unless it crosses the plane.
+  if (min(p.y, last.y) >= adiskHeight || max(p.y, last.y) <= -adiskHeight) return;
+
+  bool clip = incoming && dot(camera, camera) < diskOuterRadius * diskOuterRadius;
+  for (int i = 1; i <= int(diskSamples); ++i) {
+    float f = float(i) / diskSamples;
+    vec3 q = arcPoint(vec2(column, mix(start, end, f)), axisX, axisY);
+    if (clip) {
+      if (dot(q, q) > dot(camera, camera)) continue;
+      p = camera;
+      clip = false;
+    }
+    sampleDiskSegment(p, q, color, 1.0);
+    p = q;
+  }
+}
+
+const float critical = 2.59807621135;
+
+float orbitColumn(float b) {
+  float count = float(textureSize(orbits, 0).x) * 0.5;
+  float t = b > critical ? sqrt(sqrt((b - critical) / (40.0 - critical))) : b / critical;
+  return ((b > critical ? count : 0.0) + 0.5 + t * (count - 1.0)) / (2.0 * count);
+}
+
+vec3 traceColor(vec3 pos, vec3 dir) {
+  float r = length(pos);
+  vec3 radial = pos / r;
+  vec3 normal = cross(radial, dir);
+  float sine = length(normal);
+  vec3 tangent = sine > 1e-7 ? cross(normal, radial) / sine : vec3(0.0);
+  observerLapse = sqrt(1.0 - 1.0 / r);
+  axialMomentum = normal.y * r / observerLapse;
+  float b = sine * r / observerLapse;
+  float column = orbitColumn(b);
+  float angle = cameraAngle(b / r, 1.0 / r);
+  vec3 x = cos(angle) * radial - sin(angle) * tangent;
+  vec3 y = sin(angle) * radial + cos(angle) * tangent;
+  float diskLimit = diskOuterRadius * inversesqrt(1.0 - 1.0 / diskOuterRadius);
+  vec3 color = vec3(0.0);
+  if (b < diskLimit) diskArc(column, x, y, true, pos, color);
+
+  // Deflection changes fastest radially near the critical curve. Share the
+  // foreground arc and integrate the lensed background across a pixel there.
+  float cosine = -dot(radial, dir);
+  float footprint = r * fovScale * cosine * cosine * cosine / (observerLapse * resolution.y);
+  if (b + 0.5 * footprint <= critical) return color;
+  int samples = abs(b - critical) < 2.0 * footprint ? 4 : 1;
+  vec3 background = vec3(0.0);
+  for (int i = 0; i < samples; ++i) {
+    float impact = b + ((float(i) + 0.5) / float(samples) - 0.5) * footprint;
+    if (impact <= critical) continue;
+    float u = samples == 1 ? column : orbitColumn(impact);
+    // Reflect the incoming arc about periapsis, including any extra windings.
+    vec2 sweep = normalize(textureLod(orbits, vec2(u, 0.0), 0.0).rg);
+    vec3 sky = sweep.x * x + sweep.y * y;
+    vec3 reflected = sweep.y * x - sweep.x * y;
+    if (impact < diskLimit) diskArc(u, sky, reflected, false, pos, background);
+    sky = rotateVector(sky, vec3(0.0, 1.0, 0.0), SKYBOX_ROTATION_OFFSET);
+    background += suppressWarmArtifacts(sampleGalaxySeamless(sky));
+  }
+  return color + background / float(samples);
+}
+#else
 vec3 traceColor(vec3 pos, vec3 dir) {
   vec3 color = vec3(0.0);
   float alpha = 1.0;
 
-  float STEP_SIZE = 0.1;
-  dir *= STEP_SIZE;
+  const int DISK_STRIDE = 1;
+  vec3 segmentStart = pos;
 
   // Initial values
   vec3 h = cross(pos, dir);
   float h2 = dot(h, h);
+  // Stop only beyond the emitting region, with extra room for wide rays to bend.
+  float emissionRadius = jetStrength > 0.0 ? max(diskOuterRadius, jetLength * 1.5) : diskOuterRadius;
+  float escapeRadius2 = max(emissionRadius * emissionRadius, 4.0 * h2);
 
-  for (int i = 0; i < 220; i++) {
+  for (int i = 0; i < int(traceIterations); i++) {
+    float r2 = dot(pos, pos);
+    if (i % DISK_STRIDE == 0 && r2 > escapeRadius2 && dot(pos, dir) > 0.0) break;
+    // Cover the distant approach without sacrificing near-horizon resolution.
+    float stepSize = traceStep * max(1.0, 0.32 * sqrt(r2));
     if (renderBlackHole > 0.5) {
-      // If gravatational lensing is applied
-      if (gravatationalLensing > 0.5) {
-        vec3 acc = accel(h2, pos);
-        dir += acc;
-      }
-
       // Reach event horizon
-      if (dot(pos, pos) < 1.0) {
+      if (r2 < 1.0) {
         return color;
+      }
+      if (gravatationalLensing > 0.5) {
+        dir += accel(h2, pos, r2) * stepSize;
       }
 
       float minDistance = INFINITY;
@@ -533,13 +690,17 @@ vec3 traceColor(vec3 pos, vec3 dir) {
         ringColor(pos, dir, ring, minDistance, color);
       } else {
         if (adiskEnabled > 0.5) {
-          adiskColor(pos, color, alpha);
+          if ((i + 1) % DISK_STRIDE == 0) {
+            vec3 segmentEnd = pos + dir * stepSize;
+            sampleDiskSegment(segmentStart, segmentEnd, color, alpha);
+            segmentStart = segmentEnd;
+          }
           jetColor(pos, color, alpha);
         }
       }
     }
 
-    pos += dir;
+    pos += dir * stepSize;
   }
 
   // Sample skybox color
@@ -548,6 +709,7 @@ vec3 traceColor(vec3 pos, vec3 dir) {
   color += suppressWarmArtifacts(sampleGalaxySeamless(dir)) * alpha;
   return color;
 }
+#endif
 
 void main() {
   mat3 view;
