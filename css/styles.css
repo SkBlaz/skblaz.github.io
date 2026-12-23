@@ -227,7 +227,8 @@ body.bh-show-still {
   animation: bhMailSpineShake 6.8s infinite cubic-bezier(0.37, 0, 0.63, 1);
 }
 
-.bh-modal--mail .bh-modal__backdrop {
+.bh-modal--mail .bh-modal__backdrop,
+.bh-modal--other .bh-modal__backdrop {
   background: rgba(3, 2, 1, 0.9);
   backdrop-filter: blur(7px);
 }
@@ -305,6 +306,44 @@ body.bh-show-still {
   font-family: system-ui, sans-serif;
   font-size: 0.88rem;
   letter-spacing: 0.01em;
+}
+
+.bh-modal__dialog--other {
+  width: min(92vw, 430px);
+}
+
+.bh-menu {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bh-menu__item {
+  display: block;
+  padding: 12px 16px;
+  border: 1px solid rgba(255, 191, 130, 0.25);
+  border-radius: 12px;
+  color: #f4e6d7;
+  text-decoration: none;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.bh-menu__item:is(:hover, :focus-visible) {
+  background: rgba(255, 191, 130, 0.1);
+  border-color: rgba(255, 220, 190, 0.7);
+}
+
+.bh-menu__name {
+  display: block;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.bh-menu__about {
+  font-size: 0.88rem;
+  color: rgba(244, 230, 215, 0.74);
 }
 
 .bh-mail-trigger {

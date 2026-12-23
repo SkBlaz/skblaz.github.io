@@ -18,6 +18,8 @@ Shippable runtime files:
 - `bhsim/shader/blackhole_main.frag`
 - `bhsim/shader/simple.vert`
 - `bhsim/shader/tonemapping.frag`
+- `games/thornkeep.html` (self-contained browser game; built elsewhere, do not edit by hand)
+- `games/thornkeep/*.ogg` (its songs, fetched on demand)
 
 Conventions:
 - Keep changes minimal and consistent with the current visual style unless explicitly asked to redesign.

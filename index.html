@@ -9,7 +9,7 @@
     <title>Blaž Škrlj</title>
     <!-- Favicon-->
     <link rel="icon" type="image/x-icon" href="assets/img/favicon.ico" />
-    <link href="css/styles.css?v=20261218-10" rel="stylesheet" />
+    <link href="css/styles.css?v=20261223-12" rel="stylesheet" />
     
     <!-- Google Analytics Script -->
     <script>
@@ -55,6 +55,7 @@
                         <a class="bh-social" href="https://github.com/SkBlaz" target="_blank" rel="noopener noreferrer">GitHub</a>
                         <a class="bh-social" href="https://scholar.google.si/citations?user=62cLf9AAAAAJ&hl=en" target="_blank" rel="noopener noreferrer">Google Scholar</a>
                         <button id="openMailModal" class="bh-social bh-mail-trigger" type="button">Email</button>
+                        <button id="openOtherModal" class="bh-social" type="button">Other</button>
                     </div>
                 </div>
             </div>
@@ -70,19 +71,39 @@
         </div>
     </div>
 
+    <div id="otherModal" class="bh-modal bh-modal--other" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="otherModalTitle" inert>
+        <div class="bh-modal__backdrop" data-other-modal-close></div>
+        <div class="bh-modal__dialog bh-modal__dialog--other" role="document">
+            <button class="bh-modal__close" type="button" aria-label="Close" data-other-modal-close>&times;</button>
+            <h2 id="otherModalTitle" class="bh-modal__title">Other</h2>
+            <!-- One <li> per entry -->
+            <ul class="bh-menu">
+                <li>
+                    <a class="bh-menu__item" href="games/thornkeep.html">
+                        <span class="bh-menu__name">Thornkeep</span>
+                        <span class="bh-menu__about">A game about a gnome, a long night, and a castle that grew out of a hill</span>
+                    </a>
+                </li>
+            </ul>
+        </div>
+    </div>
+
     <script defer src="js/scripts.js?v=20261218-13"></script>
     <script>
         (function () {
             const modal = document.getElementById("blazModal");
             const mailModal = document.getElementById("mailModal");
+            const otherModal = document.getElementById("otherModal");
             const mailAddress = document.getElementById("mailAddress");
             const openBtn = document.getElementById("openProfileModal");
             const openMailBtn = document.getElementById("openMailModal");
+            const openOtherBtn = document.getElementById("openOtherModal");
             const portrait = document.getElementById("profilePortrait");
             const masthead = openBtn.closest("header");
 
             const closeElements = modal.querySelectorAll("[data-modal-close]");
             const mailCloseElements = mailModal.querySelectorAll("[data-mail-modal-close]");
+            const otherCloseElements = otherModal.querySelectorAll("[data-other-modal-close]");
 
             function seedMailLetters() {
                 if (!mailAddress || mailAddress.dataset.chaosReady === "true") return;
@@ -127,18 +148,35 @@
                 masthead.inert = true;
             }
 
-            function openMailModal() {
-                seedMailLetters();
-                showDialog(mailModal);
+            // Email and Other open on top of the profile, and return to the button they came from
+            function openSubDialog(dialog) {
+                showDialog(dialog);
                 modal.inert = true;
                 modal.setAttribute("aria-hidden", "true");
             }
 
-            function closeMailModal() {
+            function closeSubDialog(dialog, opener) {
                 modal.inert = false;
                 modal.setAttribute("aria-hidden", "false");
-                openMailBtn.focus();
-                hideDialog(mailModal);
+                opener.focus();
+                hideDialog(dialog);
+            }
+
+            function openMailModal() {
+                seedMailLetters();
+                openSubDialog(mailModal);
+            }
+
+            function closeMailModal() {
+                closeSubDialog(mailModal, openMailBtn);
+            }
+
+            function openOtherModal() {
+                openSubDialog(otherModal);
+            }
+
+            function closeOtherModal() {
+                closeSubDialog(otherModal, openOtherBtn);
             }
 
             function closeModal() {
@@ -151,17 +189,21 @@
             window.blazOpenModal = openModal;
             openBtn.addEventListener("click", openModal);
             openMailBtn.addEventListener("click", openMailModal);
+            openOtherBtn.addEventListener("click", openOtherModal);
             closeElements.forEach((el) => el.addEventListener("click", closeModal));
             mailCloseElements.forEach((el) => el.addEventListener("click", closeMailModal));
+            otherCloseElements.forEach((el) => el.addEventListener("click", closeOtherModal));
             document.addEventListener("keydown", (evt) => {
                 if (!modal.classList.contains("is-open")) return;
                 const mailOpen = mailModal.classList.contains("is-open");
+                const otherOpen = otherModal.classList.contains("is-open");
 
                 if (evt.key === "Escape") {
                     if (mailOpen) closeMailModal();
+                    else if (otherOpen) closeOtherModal();
                     else closeModal();
                 } else if (evt.key === "Tab") {
-                    const dialog = mailOpen ? mailModal : modal;
+                    const dialog = mailOpen ? mailModal : otherOpen ? otherModal : modal;
                     const controls = dialog.querySelectorAll("button, a[href]");
                     const first = controls[0];
                     const last = controls[controls.length - 1];
