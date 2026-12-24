@@ -183,6 +183,17 @@
     .touch #panel.set { grid-template-columns:minmax(0,calc(36*var(--u))) minmax(0,calc(23*var(--u))) }
   }
   @media (prefers-reduced-motion:reduce) { #boons section { transition:none } }
+  #panel.mid.trade { padding-top:3cqw; row-gap:1.1cqw }
+  .touch #panel.trade #pl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .touch #panel.trade #pl p { font-size:clamp(12px,calc(1.7*var(--u)),18px); letter-spacing:.02em; white-space:normal; min-height:clamp(32px,8.8vh,44px) }
+  @media (min-aspect-ratio:1001/1000) {
+    .touch #panel.mid.trade { grid-template-columns:1.4fr 1fr; padding-block:1.5cqw; -webkit-mask-image:none; mask-image:none }
+    .touch #panel.trade #pl p { padding-block:2px; min-height:clamp(32px,10vh,46px) }
+  }
+  @media (max-aspect-ratio:1/1) {
+    .touch #panel.mid.trade { padding-top:calc(env(safe-area-inset-top) + 8px); grid-template-columns:90cqw; row-gap:1.8cqw }
+    .touch #panel.trade #pl p { min-height:clamp(38px,7vh,48px) }
+  }
 </style>
 <div id="stage"><canvas id="soil" width="8" height="8"></canvas>
 <div id="view"><canvas width="480" height="270" aria-label="Thornkeep. A slow, deliberate action game. Walk with the left and right arrows, jump with up, roll with down, strike with X and hold X to charge a heavy blow. Every control can be changed in the settings, and a gamepad, mouse or touch screen works too."></canvas>
@@ -635,6 +646,7 @@ function saveRun(){
   if(testing || !hero || dream || night().candles && run.candles<=0) return;
   keepNight({v:2,level,vigor:stats.vigor,bank:stats.bank,embers:hero.embers,boons,horde,arm,run,
     land:{...land,done:arenas.map(a=>a.done?1:0),stages:arenas.map(a=>a.stage||0),cp,taken:props.flatMap((p,i)=>p.taken?[i]:[]),trials:trials.map(t=>t.done?1:0),flasks:hero.flasks,
+      arenaTries:arenas.map(a=>a.tries||0),trialTries:trials.map(t=>t.tries||0),
       stain,saved:hero.saved?1:0,stock:props.flatMap((p,i)=>p.stock?[[i,p.stock,p.sales||0]]:[]),gems:ledges.flatMap((p,i)=>p.gem===false?[i]:[])}});
 }
 function loadRun(key='run'){
@@ -1358,7 +1370,8 @@ function dressThumbs(){
   const live=device==='touch', on=live && playing() && !dying && !leaving, see=(a,yes,more='')=>show(a,(yes?'':' off')+(pads[a].held?' on':'')+more);
   show('move',(on?'':' off')+(pads.walk==='left'?' l':pads.walk==='right'?' r':''));
   if(!on && !fingers.size) pads.walk='';
-  see('strike',on,spell>0 && cue==='parry'?' lit':''); see('down',on,spell>0 && cue==='roll'?' lit':''); see('up',on); see('drink',on && hero.flasks>0,hero.hp<hero.max*.42 && hero.drink<=0?' lit':''); see('pause',on || live && (!!(menu && menu.back) || !!pick && ['night','arm','shop'].includes(pick.kind)));
+  const gap=on && takeoffGap();
+  see('strike',on,spell>0 && cue==='parry'?' lit':''); see('down',on,spell>0 && cue==='roll'?' lit':''); see('up',on,gap && clearArc(gap)?' lit':''); see('drink',on && hero.flasks>0,hero.hp<hero.max*.42 && hero.drink<=0?' lit':''); see('pause',on || live && (!!(menu && menu.back) || !!pick && ['night','arm','shop'].includes(pick.kind)));
   see('gift',on && !!gift && !!boss,gift && (gift.meter>=100 || gift.asc>0)?' lit':''); see('kin',on && horde>0 && !alone(),hordeM>=100 && !kin.length?' lit':'');
   const say1=(a,t)=>{if(pads[a].said!==t){pads[a].said=t; pads[a].innerHTML=t}}, fill=(a,p,c)=>{p=Math.round(p); if(pads[a].p!==p+c){pads[a].p=p+c; if(pads[a].style.setProperty){pads[a].style.setProperty('--p',p); pads[a].style.setProperty('--c',c)}}};
   say1('pause',playing()?'II':'✕');
@@ -1619,7 +1632,8 @@ function buildCave(x,back,rand,deep){
   const r=rand(), prize=first && land.kin?'kin':deep?'odd':r<.4?'shrine':r<.76?'chest':'spring';
   props.push({kind:'prize',x:x+110,y,prize,mimic:prize==='chest' && level>4 && rand()<.35,l:x+14,r:x+206},{kind:'exit',x:x+190,y});
   x+=220;
-  caves.push({x:x0,w:x-x0,back,kin:prize==='kin'});
+  const trap=deep && ground.find(t=>t.trap===caves.length);
+  caves.push({x:x0,w:x-x0,back,entry:trap?trap.x+trap.width/2:back,deep,kin:prize==='kin'});
   return x;
 }
 // how hard a warden is to read, move by move
@@ -1750,7 +1764,7 @@ function updateLand(dt){
   if(h.y>300){
     if(t.trap!==undefined){h.y=300; h.vy=0; return enterCave(t.trap)}
     Object.assign(h,{x:h.safe.x,y:h.safe.y,vx:0,vy:0,inv:0,guard:0,grounded:true,atk:null,charge:0,roll:0});
-    run.pits=(run.pits||0)+1; fade=.7; hurt(0,null,10); h.vx=h.vy=0; h.inv=1.4; h.lock=Number(keys.has('right'))-Number(keys.has('left')); h.lockT=6; buffer=0; return;          // a key held since before the fall must be let go first
+    run.pits=(run.pits||0)+1; fade=.7; hurt(0,null,hunt && hunt.kind==='arcs' && run.diff===0?5:10); h.vx=h.vy=0; h.inv=1.4; h.lock=Number(keys.has('right'))-Number(keys.has('left')); h.lockT=6; buffer=0; return;          // a key held since before the fall must be let go first
   }
   if(wind===1 && h.roll<=0 && !h.atk && !h.charge) h.x=Math.max(edges()[0],h.x-(h.grounded?34:52)*dt);
   for(const p of props){
@@ -2113,12 +2127,14 @@ const tally=(x,y,n,crit)=>{if(settings.numbers) numbers.push({x:x+Math.random()*
 const BYHUNT={stalk:'It is slower than you, as long as you do not stop',hedge:'It is slower than you, as long as you do not stop',arcs:'It fills each gap, and then leaves it empty. Wait for that, and jump',ruin:'The ceiling is coming down: keep off the red marks, and keep going'};
 const BYSHOT={mitt:'Its glove comes down where you are going: turn on your heel',wave:'The ground ripples: jump each wave',pillar:'Fire climbs in a row: step between',spear:'Thorns come up beneath you: keep walking',orb:'What it throws can be struck back',bolt:'Its bolts run low: jump, or strike them back',wisp:'Its lights follow you: strike them',boulder:'It rolls stones: jump, or break them',hand:'Hands come from the ground: keep walking',arrow:'Arrows can be struck out of the air',blade:'Hanging blades fall one by one: keep walking',hook:'He throws a hook: jump it',web:'Webs hold you: roll to tear free'};
 const BYFOE={grunt:'A goblin with a stick. Strike just as its gold ring shuts',brute:'A brute: slow and heavy. Roll through, then strike',shield:'A shield. Hold your blow until it is a heavy one',wolf:'A wolf. One blow in time is enough',bat:'A bat. Let it come, then strike',slime:'A toad in no hurry. It leaps where you stand',ghost:'A ghost. Strike when you can see it',lurker:'It waits under the leaves. Tread slowly',bomber:'Its fuse was lit. Bat it away, or walk',thorn:'One of the King’s. Turn its blow aside',mimic:'It was not a chest'};
-function whoWasIt(src){
+function whoWasIt(src,s){
   if(src && src!==boss) return BYFOE[src.kind]||'';
-  const s=!src && shots.filter(s=>!s.mine && !(s.wait>0) && Math.abs(s.x-hero.x)<36).sort((a,b)=>Math.abs(a.x-hero.x)-Math.abs(b.x-hero.x))[0];
+  if(s && s.ray) return 'The foot of the light burns. Jump it, then watch the other side';
+  if(s && s.star) return 'Watch the marks below the falling stars. Step between them, or strike them back';
+  if(s && s.glass && s.kind==='spear') return 'Glass rises from the marks. Jump as it reaches you';
   return s && !s.slab && BYSHOT[s.kind] || hunt && BYHUNT[hunt.kind] || (boss?tellOf(boss.def,boss.move):'The land did that. It is patient, and so should you be');
 }
-function hurt(dir,src,dmg){
+function hurt(dir,src,dmg,shot){
   const h=hero;
   if(h.guard>0 && h.roll>0 && boon('wind') && !(h.keen>0) && !dying){h.st=h.stMax; h.keen=2.5; h.twice=boon('still')?1:0; burst(h.x,h.y-16,'#a5f3e0',10); foley('charge',.7,{rate:1.3})}
   if(boss && h.guard>0 && h.roll>0) boss.past=time;          // rolled through: now it is open
@@ -2152,7 +2168,7 @@ function hurt(dir,src,dmg){
     if(h.drink>0 && !h.drank && h.hp>0) after(.4,()=>hintFor('sipped','The flask was knocked from your hand. A few steps back, then '+kbd('drink'),2.8));
     h.atk=null; h.charge=0; h.full=false; h.drink=0; h.drank=false; h.chain=0; h.tapT=0; h.roll=0;
   }
-  if(h.hp<=0){h.by=whoWasIt(src); return die()}
+  if(h.hp<=0){h.by=whoWasIt(src,shot); return die()}
   if(boon('thorn') && boss && (!src || src===boss)) after(.03,()=>{if(boss && !untouchable(boss)) aid((src?2:1)*boon('thorn')*oak)});      // a moment later, once the blow is over
   if(src && src===boss) tasted(boss);
 }
@@ -2850,29 +2866,29 @@ function updateShots(dt){
     }
     s.x+=s.vx*dt;
     if(s.kind==='wave'){
-      if(Math.abs(h.x-s.x)<9 && h.y>s.y-(s.h||12)) hurt(Math.sign(s.vx));
+      if(Math.abs(h.x-s.x)<9 && h.y>s.y-(s.h||12)) hurt(Math.sign(s.vx),null,0,s);
       if(s.x<s.min || s.x>s.max) s.life=0;
     }else if(s.kind==='pillar' || s.kind==='spear'){
-      if(Math.abs(h.x-s.x)<(s.kind==='spear'?11:13) && h.y>s.y-(s.kind==='spear'?46:56)) hurt(Math.sign(h.x-s.x)||1);
+      if(Math.abs(h.x-s.x)<(s.kind==='spear'?11:13) && h.y>s.y-(s.kind==='spear'?46:56)) hurt(Math.sign(h.x-s.x)||1,null,0,s);
     }else if(s.kind==='mitt'){
-      if(s.life>.3 && Math.abs(h.x-s.x)<30 && h.y>s.y-34) hurt(Math.sign(h.x-s.x)||1,null,16);
+      if(s.life>.3 && Math.abs(h.x-s.x)<30 && h.y>s.y-34) hurt(Math.sign(h.x-s.x)||1,null,16,s);
     }else if(s.kind==='hand'){
-      if(s.life>.18 && Math.abs(h.x-s.x)<27 && h.y>s.y-38) hurt(Math.sign(h.x-s.x)||1,null,24);
+      if(s.life>.18 && Math.abs(h.x-s.x)<27 && h.y>s.y-38) hurt(Math.sign(h.x-s.x)||1,null,24,s);
     }else if(s.kind==='bolt'){
-      if(Math.abs(h.x-s.x)<10 && h.y>s.y-9){hurt(Math.sign(s.vx)); s.life=0}
+      if(Math.abs(h.x-s.x)<10 && h.y>s.y-9){hurt(Math.sign(s.vx),null,0,s); s.life=0}
       if(s.x<s.min || s.x>s.max) s.life=0;
     }else if(s.kind==='boulder'){
-      if(Math.abs(h.x-s.x)<15 && h.y>s.y-21){hurt(Math.sign(s.vx),null,20); if(h.hitAt===time) s.life=0}
+      if(Math.abs(h.x-s.x)<15 && h.y>s.y-21){hurt(Math.sign(s.vx),null,20,s); if(h.hitAt===time) s.life=0}
       if(s.x<s.min || s.x>s.max){s.life=0; shake=3} s.flash=(s.flash||0)-dt;
       if(parry && s.struck!==h.press && (s.x-h.x)*h.dir>-10 && Math.abs(s.x-h.x)<54*size() && h.y>s.y-40){s.struck=h.press; s.hp-=h.atk && h.atk.kind==='heavy' || h.atk && h.atk.dmg>=2?2:1; s.flash=.08; foley('stone',.9,{x:s.x}); if(s.hp<=0) s.life=0}
       if(s.life<=0){burst(s.x,s.y-10,'#8a7f8f',18); dust(s.x,s.y,8); foley('stone',1,{x:s.x,rate:.7})}
     }else if(s.kind==='hook'){
-      if(Math.abs(h.x-s.x)<12 && Math.abs(h.y-16-s.y)<20){const was=h.hp; hurt(Math.sign(s.vx),null,13); s.life=0; if(h.hp<was && h.hp>0 && boss && s.from===boss && boss.move==='hook'){boss.n=1; boss.t=.38}}
+      if(Math.abs(h.x-s.x)<12 && Math.abs(h.y-16-s.y)<20){const was=h.hp; hurt(Math.sign(s.vx),null,13,s); s.life=0; if(h.hp<was && h.hp>0 && boss && s.from===boss && boss.move==='hook'){boss.n=1; boss.t=.38}}
       if(s.x<s.min || s.x>s.max) s.life=0;
     }else{
       if(s.kind==='orb'){s.vy+=500*dt; s.y+=s.vy*dt} else if(s.kind!=='wisp') s.y+=(s.vy||0)*dt;
       if(Math.hypot(h.x-s.x,h.y-14-s.y)<(s.kind==='blade'?13:14)){
-        if(s.web){if(h.guard<=0 && h.inv<=0) h.stuck=1.6} else hurt(Math.sign(s.vx)||1,null,s.kind==='arrow'?FOE.archer.dmg:0); s.life=0;
+        if(s.web){if(h.guard<=0 && h.inv<=0) h.stuck=1.6} else hurt(Math.sign(s.vx)||1,null,s.kind==='arrow'?FOE.archer.dmg:0,s); s.life=0;
       }
       if(s.kind==='orb' && s.y>=s.ground){
         if(s.bounce){s.bounce--; s.y=s.ground; s.vy=-250; foley('pop',.6,{x:s.x,rate:.6})}
@@ -2921,7 +2937,16 @@ function layGiant(def,rand,todo){
   }
   if(def===SPIRE){
     act(1,480); wells.push({x:arenas[0].x+10,w:460,y});
-    trek(0,'arcs',t=>{t.gaps=[]; put(140); [[206,170],[226,150],[238,180]].forEach(([w,p],i)=>{const x0=pit(w); wells.push({x:x0-64,w:w+128,y}); t.gaps.push({x:x0+w/2,off:i*1.3}); const q=put(p); if(i<2) ledges.push({x:q.x+46,y:y-96,width:64,gem:true})})});
+    trek(0,'arcs',t=>{
+      t.gaps=[]; put(140);
+      [[206,170],[226,150],[238,180]].forEach(([w,p],i)=>{
+        const edge=pit(w), bank=put(p);
+        wells.push({x:edge-64,w:w+128,y});
+        t.gaps.push({x:edge+w/2,edge,bank,off:i*1.3});
+        // Room to land and take another step after running off the crystal shelf.
+        if(i<2) ledges.push({x:bank.x+24,y:y-16,width:56,gem:true});
+      });
+    });
     shop(); const b=put(250,{back:1,plain:1}); land.lift=b.x+132; pit(620); const s=put(140); land.top=s.x+60; act(3,480); wells.push({x:arenas[2].x+10,w:460,y});
   }
   if(def===FINAL){
@@ -3203,7 +3228,14 @@ function updateHunt(dt){
     if(H.t>1.7 && !warp){warp={t:0,go(){den.fall=0; goTo(land.top,null); cp={x:land.top,y:hero.y}; shake=10; foley('crash',1.3,{rate:.6,wet:.6}); say('THE TOP','There is not much of it left',3,'#a5f3e0'); saveRun()}}} return;
   }
   if(H.kind==='arcs'){          // it goes up and down through the gaps, and does not look where it is going
-    if(h.x>t.to-60){hunt=null; t.done=true; cp={x:t.to-46,y:floor(t.to-46)}; saveRun(); return}
+    if(h.grounded && h.x>t.to-60){hunt=null; t.done=true; cp={x:t.to-46,y:floor(t.to-46)}; saveRun(); return}
+    if(h.grounded && !dying){
+      const q=t.gaps.find(g=>h.x>=g.bank.x && h.x<g.bank.x+g.bank.width);
+      if(q && cp.x<q.bank.x){
+        cp={x:q.bank.x+Math.floor(q.bank.width/2),y:q.bank.y};
+        h.safe={...cp}; saveRun(); chime([7,12],'bell',.12,.05);
+      }
+    }
     for(const q of t.gaps){const u=arcT(q); if(u<0 && u>-.6 && Math.abs(q.x-h.x)<330){shake=Math.max(shake,1.6); if(!q.told){q.told=1; foley('quake',.8,{x:q.x,rate:.6})} if(Math.random()<dt*50) particles.push({x:q.x+Math.random()*50-25,y:268,vx:0,vy:-170-Math.random()*90,life:.7,color:pickOne(['#a5f3e0','#5f93a3','#ffcb76']),float:true})} else if(u>0) q.told=0;
       if(u>0 && Math.abs(q.x-h.x)<27 && arcBody(u).some(v=>Math.abs(v-(h.y-14))<27)) hurt(Math.sign(h.x-q.x)||-1,null,16)}
     return;
@@ -3233,6 +3265,10 @@ function updateHunt(dt){
 }
 // each gap is full of it for a second and a bit, and then empty for longer. Seconds since it came up, or until it will
 const ARC=3.9, arcT=q=>{const u=(time+q.off)%ARC; return u>ARC-.7?u-ARC:u}, arcBody=u=>Array.from({length:15},(v,i)=>320-430*u+i*29).filter(v=>v<330 && v>-90);
+// Allow time for the tail to clear a jumping gnome and for the next head to rise.
+const ARC_OPEN=1.15, ARC_WINDOW=1.5;
+const clearArc=q=>{const u=arcT(q); return u>=ARC_OPEN && u<ARC_OPEN+ARC_WINDOW};
+const takeoffGap=()=>hunt && hunt.kind==='arcs' && hero.grounded && !hero.lock && hero.stag<=0 && hero.roll<=0 && hero.drink<=0 && !hero.charge && recovered(hero.atk) && hunt.way.gaps.find(q=>hero.x<=q.edge && q.edge-hero.x<60);
 // ---- and when the last of it is done with ----
 function giantFell(b){
   const kinned=level<LAST && !run.kin.includes(level) && !dream;
@@ -3240,6 +3276,16 @@ function giantFell(b){
   if(b.def===OVEN) after(1.9,()=>{warp={t:0,go(){
     const a=arenas[1]; goTo(a.x+a.width-150,null); cp={x:hero.x,y:hero.y}; fade=1; shake=7; foley('crash',1.2,{x:hero.x,rate:.7,wet:.5}); burst(hero.x+30,hero.y-30,'#ff8433',40); if(kinned) after(1.1,()=>freeKin()); saveRun();
   }}});
+}
+// A save can land between the final blow and the journey out of the arena.
+function resumeGiant(){
+  const [,second,last]=arenas;
+  if(!den || !second.done) return;
+  if(second.def===OVEN){
+    if(last.done && denAt(cp.x)) cp={x:second.x+second.width-150,y:second.y};
+    else if(!last.done && !denAt(cp.x)) cp={x:den.x+64,y:floor(den.x+64)};
+  }else if(second.def===SPIRE && denAt(cp.x)) cp={x:land.top,y:floor(land.top)};
+  if(last.done && level<LAST && !dream && !run.kin.includes(level)) freeKin();
 }
 // ==== gifts: each kind of boss lends the gnome one power, for that fight only. n = tier 1..3 ====
 let gift=null, fx=[];
@@ -3387,8 +3433,13 @@ function reset(next,embers,keep){
     if(keep.stain && Number.isFinite(keep.stain.x) && keep.stain.n>0) stain={x:keep.stain.x,y:keep.stain.y,n:keep.stain.n}; hero.saved=!!keep.saved;
     (keep.gems||[]).forEach(i=>{if(ledges[i] && ledges[i].gem) ledges[i].gem=false}); (keep.stock||[]).forEach(([i,s,n])=>{if(props[i] && props[i].kind==='shop' && Array.isArray(s) && s.every(id=>BOONS[id] || WARES[id])){props[i].stock=s; props[i].sales=n||0}});
     (keep.done||[]).forEach((d,i)=>{if(arenas[i]) arenas[i].done=!!d}); (keep.stages||[]).forEach((s,i)=>{if(arenas[i] && !arenas[i].act && s>1 && s<4) arenas[i].stage=s}); (keep.trials||[]).forEach((d,i)=>{if(trials[i]) trials[i].done=!!d});
+    // Returning tomorrow should give the same rematch as getting straight back up.
+    for(const [group,tries] of [[arenas,keep.arenaTries],[trials,keep.trialTries]]){
+      if(Array.isArray(tries)) group.forEach((a,i)=>{if(Number.isSafeInteger(tries[i]) && tries[i]>0) a.tries=tries[i]});
+    }
     (keep.taken||[]).forEach(i=>{if(props[i]){props[i].taken=true; props[i].sealed=0}});
     if(keep.cp && Number.isFinite(keep.cp.x) && ground.some(t=>!t.pit && !t.wall && keep.cp.x>t.x && keep.cp.x<t.x+t.width)) cp={x:keep.cp.x,y:floor(keep.cp.x)};
+    resumeGiant();
     hero.x=cp.x; hero.y=cp.y; hero.safe={...cp}; room=denAt(cp.x); for(const t of treks) t.done=cp.x>=t.to-60 || arenas[t.after+1].done; hero.flasks=flaskMax();          // you wake at a hearth, rested, as after a fall
   }
   populate();
@@ -3619,8 +3670,13 @@ function advance(dt){
   if(!boss && (!room || room===den) && !trial && !hunt){
     const ar=arenas.find(ar=>!settled(ar) && h.x>ar.x+110 && h.x<ar.x+ar.width+(room?0:1e6) && !(ar.bell && h.x>ar.x+ar.width-24) && !(ar.den && !room));
     if(ar){meetBoss(ar); ownGift(); if(!boss.stage || boss.stage===1) {const again=ar.tries||ar.met; ar.met=true; after(again?.35:.62,()=>{if(boss && boss.a===ar){say(boss.name,LORE[boss.def.name],again?2:3,boss.def.epic?boss.def.lit.G:bone); if(!again) hold=1.7}}); if(hatIs(3)) hero.keen=12}}
-    if(land.kin && !land.told && h.x>gate-190 && !run.kin.includes(level)){land.told=true; say('','Behind you, in the rock, somebody is still knocking',3.6)}
-    const cell=land.kin && !land.heard && !run.kin.includes(level) && !hero.stag && props.find(p=>p.kind==='mouth' && caves[p.cave] && caves[p.cave].kin && Math.abs(p.x-h.x)<90); if(cell && !msg){land.heard=true; say('','Somebody is knocking, in the rock',2.8)}
+    const cell=missingKin();
+    if(cell && !land.told && h.x>gate-320){
+      land.told=true;
+      say('','One of your kin is still behind you. Follow the gold hat before you leave',3.6);
+    }else if(cell && !land.heard && Math.abs(cell.entry-h.x)<130 && h.stag<=0 && !msg){
+      land.heard=true; say('',cell.deep?'Knocking underfoot. Let the ground give way':'Somebody is knocking. A gold hat marks the hollow',2.8);
+    }
   }
   updateFoes(dt); updateArrows(dt); updateKin(dt);
   if(boss){boss.intro+=dt; boss.ghost+=(boss.hp-boss.ghost)*Math.min(1,dt*2.5); updateBoss(dt)}
@@ -3700,6 +3756,7 @@ const POWER={knight:n=>'The next '+(n>1?['','','two','three'][n]+' blows':'blow'
  spider:n=>'For '+(6+n)+' seconds blades circle you. They cut the foe, and what it throws',blob:()=>'Lances of light fall on the foe',king:()=>'Every gnome you freed sings with you',goblin:n=>'For '+(6+n)+' seconds ghosts repeat every blow you land'};
 const DOORS={mouth:'go into the hollow',exit:'back outside',shop:'trade with the Mole',crown:'put the crown on',song:'begin the song'};
 const atGate=()=>!room && hero.x>gate-60 && hero.x<gate+60;
+const missingKin=()=>land.kin && !run.kin.includes(level) && caves.find(cv=>cv.kin);
 // said when a blow meant to turn another aside came too soon
 let hasty=0;
 function early(src){
@@ -3716,6 +3773,7 @@ function hintFor(key,html,keep){
   hintT=Math.max(hintT,keep);
 }
 function coach(dt){
+  if(hintKey==='updraft' && !takeoffGap() || hintKey==='footing' && !hero.lock){hintT=hintSeen=0; hintKey=''}
   if(hintT>0 && (hintKey==='early' || hintKey==='parry') && (winding(false) || casting() || hintKey==='parry' && !boss && !close(210)) || hintT>0 && hintKey==='roll' && winding(true)){toldOnce(); hintT=0; hintKey=''}          // a word about one mark never stays up under another
   if(hintT>0 && FLEET.includes(hintKey)){const cur=LESSONS.find(l=>l[0]===hintKey); if(!cur[1]()){toldOnce(); hintT=0; hintKey=''}}
   if(talking() && hintKey!=='door' && !osk) return; if(hintT>0) hintSeen+=dt; hintT-=dt; hintAge+=dt; if(hintT<=0 && hintKey){toldOnce(); hintKey=''} for(const k in hintRest) hintRest[k]-=dt;          // while somebody is talking, the hints hold their breath
@@ -3726,6 +3784,9 @@ function coach(dt){
   if(hintKey==='breath' && hintAge>3) teach('breath');
   if(!taught('bounce') && hero.vy<-300) teach('bounce'); if(!taught('wall') && props.some(p=>p.struck && p.kind==='mouth' && !p.sealed)) teach('wall');
   const d=doorway(), s=signpost();
+  if(hero.lock && !dying && !boss) return hintFor('footing',byHand('Let go of '+kbd(hero.lock>0?'right':'left')+' to walk again','Lift your thumb, then walk again'),.15);
+  const gap=takeoffGap();
+  if(gap) return hintFor('updraft',clearArc(gap)?byHand(kbd('up')+' jump',kbd('up'))+' and hold '+kbd('right'):'Wait for the arrows at the edge',.12);
   if(d && !spent(d)) return hintFor('door',byHand(kbd('up')+' '+DOORS[d.kind],'<kbd>'+DOORSAY[d.kind]+'</kbd> '+({mouth:'the hollow',exit:'the hollow',shop:'with the Mole',crown:'the crown',song:'with them'})[d.kind]),tactile?.12:.4);
   if(osk){if(!osk.good && !osk.take && (osk.t>5.4 && hero.x<osk.a.x+96 || osk.t>17.4)) hintFor('home',byHand(kbd('left'),'<kbd>◂</kbd>')+' leave it lying there, and go home',.15); return}
   const grand=boss && boss.def.epic, l=LESSONS.find(([k,when])=>!taught(k) && !(hintRest[k]>0) && !(grand && SMALLTALK.includes(k)) && when()), firstOf=l && (l[0]==='parry' || l[0]==='roll' && winding(false)) && !settings.told['still-'+l[0]], now=l && (l[0]==='daze' || l[0]==='gift' || firstOf);
@@ -3771,8 +3832,9 @@ const PAIRS=[
 const both=(a,b)=>boon(a)>0 && boon(b)>0, other=(p,id)=>p.of[0]===id?p.of[1]:p.of[0], couples=()=>PAIRS.filter(p=>both(...p.of));
 // what a card says about its other half
 function kinship(id){
-  if(!BOONS[id] || boon(id)) return '';
+  if(!BOONS[id]) return '';
   const near1=PAIRS.find(p=>p.of.includes(id) && boon(other(p,id))), far=PAIRS.find(p=>p.of.includes(id) && mayHave(other(p,id)));
+  if(boon(id)) return near1?'<span class="pair">'+near1.name+' stays active</span>':'';
   return near1?'<span class="pair">With '+BOONS[other(near1,id)][0]+': '+near1.name+'. '+near1.says+'</span>':far?'<span class="pair far">Goes with '+BOONS[other(far,id)][0]+'</span>':'';
 }
 const SEEDS=['leap','fly','trick','cutroll','mulch','shade','still','lull','debt'], PAGES=4;
@@ -3790,9 +3852,15 @@ function lose(id){
 }
 function trade(id,then){
   const done=k=>{menu=null; keys.clear(); if(k) lose(k); then(!!k)}, p=PAIRS.find(p=>p.of.includes(id) && boon(other(p,id)));
+  const leaving=k=>{
+    const loss=couples().find(pair=>pair.of.includes(k));
+    const gain=p?(p.of.includes(k)?'No '+p.name+' without '+BOONS[k][0]:'Gain <b>'+p.name+'</b>. '+p.says):'';
+    return '<h3>'+(boon(k)>1?'Lose all '+boon(k)+' ranks':'Leave behind')+'</h3><b style="color:'+BOONS[k][3]+'">'+BOONS[k][0]+'</b> · '+held1(k)+
+      (loss?'<br><b>'+loss.name+'</b> ends with it':'')+(gain?'<br>'+gain:'');
+  };
   pick=null; msg=null;
-  openMenu(()=>({look:'mid',twice:true,title:'Ten pockets, all of them full',back(){done('')},items:[...held().map(k=>({t:BOONS[k][0]+(boons[k]>1?' '+boons[k]:''),side:'<h3>Leave behind</h3><b style="color:'+BOONS[k][3]+'">'+BOONS[k][0]+'</b> · '+held1(k)+couples().filter(p=>p.of.includes(k)).map(p=>'<br><b>'+p.name+'</b> ends with it').join(''),go(){done(k)}})),{t:'None of them',side:'<h3>Leave the new one</h3>Everything stays as it is.',go(){done('')}}],
-    foot:'To make room for <b style="font-weight:400;color:'+BOONS[id][3]+'">'+BOONS[id][0]+'</b> · '+blessing(id)+(p?' · with '+BOONS[other(p,id)][0]+': <b style="font-weight:400;color:#ffcb76">'+p.name+'</b>':'')}),0,.35);
+  openMenu(()=>({look:'mid trade',twice:true,title:'Ten pockets, all of them full',back(){done('')},items:[...held().map(k=>({t:BOONS[k][0]+(boons[k]>1?' '+boons[k]:''),side:leaving(k),go(){done(k)}})),{t:'None of them',side:'<h3>Leave the new one</h3>Everything stays as it is.',go(){done('')}}],
+    foot:'To make room for <b style="font-weight:400;color:'+BOONS[id][3]+'">'+BOONS[id][0]+'</b> · '+blessing(id)}),0,.35);
 }
 // what was just shown and left lying does not come straight back
 const aside=ids=>{const seen=run.passed||[]; return [...ids.filter(id=>!seen.includes(id)),...ids.filter(id=>seen.includes(id))]};
@@ -5675,6 +5743,21 @@ function spireBehind(b){
   else if(C.done && Math.abs(middle(C)-cam-240)<460){const x=middle(C); [[-190,8,.3],[-150,4,1.2],[-96,10,.1],[104,8,2.9],[150,2,1.9],[196,10,.2]].forEach(([u,v,a],i)=>stamp(drum[i%3](a),x+u,C.y-14+v)); spireHead(x+20,C.y-24,.12,0,{shut:true})}
 }
 function spireAmong(b){
+  if(hunt && hunt.kind==='arcs') for(const q of hunt.way.gaps){
+    const x=q.edge+12, y=q.bank.y-12;
+    if(x<cam-30 || x>cam+490) continue;
+    if(clearArc(q)){
+      const lift=settings.flash?Math.round(Math.sin(time*6)*2):0;
+      for(const dy of [0,7]) for(let i=-5;i<=5;i++){
+        const top=y+lift+Math.abs(i)-dy-5;
+        box(x+i,top-1,1,5,ink); box(x+i,top,1,3,dy?ivory:'#85f9ce');
+      }
+    }else{
+      const wait=(ARC_OPEN-arcT(q)+ARC)%ARC;
+      box(x-8,y-4,17,5,ink); box(x-7,y-3,15,3,'#4a4258');
+      box(x-7,y-3,Math.ceil(15*(1-wait/(ARC-ARC_WINDOW))),3,gold);
+    }
+  }
   if(hunt && hunt.kind==='arcs') for(const q of hunt.way.gaps) if(Math.abs(q.x-cam-240)<300){const u=arcT(q); if(u<0){const k=clamp(1+u/.7,0,1); groundMark(q.x-30,268,60,'#a5f3e0'); glow(q.x,262,30+k*50,'#a5f3e066')} else{const V=arcBody(u); V.slice().reverse().forEach((v,i)=>{const n=V.length-1-i; if(n>0 || u>1.1) stamp(drum[n%2](-1.5708),q.x+Math.sin(v*.03+q.off)*7,v)}); if(u<1.1) spireHead(q.x,320-430*u,-1.5708,.6,{mad:true})}}
   if(!b) return; const a=b.a, m=M[b.move];
   if(b.hedge>1) for(const s of [-1,1]){const x=s<0?a.x+b.hedge-8:a.x+a.width-b.hedge+8; for(let i=0;i<9;i++) stamp(drum[i%2](-1.5708+Math.sin(time*2+i)*.05),x+Math.sin(time*1.6+i*.7)*4,a.y+8-i*27)}
@@ -5684,7 +5767,18 @@ function spireAmong(b){
 // what it throws
 function drawStar(s,mine){if(s.tx!==undefined && !mine) groundMark(s.tx-7,s.ground,14,'red'); if(s.wait>0) return; const x=Math.round(s.x), y=Math.round(s.y), A=mine?gold:'#a5f3e0'; glow(x,y,20,A+'99'); for(let i=1;i<6;i++) box(x-1-(s.vx||0)*.012*i,y-i*6,3-(i>3),5,i<3?A:'#47c7a8'); const r=6+Math.sin(time*18); for(const [u,v] of [[1,0],[0,1]]) for(let i=-r;i<=r;i++){const w=Math.max(1,(1-Math.abs(i)/r)*4); box(x+u*i-(v?w/2:0),y+v*i-(u?w/2:0),v?w:1,u?w:1,'#ffffff')} disc(x,y,3,mine?'#fff2cc':'#eafff8')}
 function drawGlass(s){for(const [o,h] of [[-6,28],[0,48],[6,34]]) for(let j=0;j<h;j+=2){const w=Math.max(1,Math.round(6*(1-j/h))); box(s.x+o-w/2+o*j*.012,s.y-j-2,w,2,j>h-8?'#ffffff':o>0?'#3fae9f':'#7fe0d0'); if(w>2) box(s.x+o-w/2+o*j*.012,s.y-j-2,1,2,'#ffffff')} glow(s.x,s.y-18,22,'#a5f3e066')}
-function drawRay(s){const x=s.x, b=boss; for(let j=0;j<s.y+20;j+=6) box(x-6-Math.sin(time*30+j)*1.5,s.y-j-6,12,6,'#a5f3e0'+(j<40?'66':'2c')); box(x-2,0,4,s.y,'#ffffff55'); glow(x,s.y-8,30,'#a5f3e0cc'); disc(Math.round(x),Math.round(s.y-4),6,'#ffffff'); for(let i=0;i<4;i++) box(x-Math.sign(s.vx)*(6+i*6),s.y-3-Math.abs(Math.sin(time*9+i))*9,2,2,'#a5f3e0')}
+function drawRay(s){
+  const x=s.x, d=Math.sign(s.vx), top=s.y-s.h;
+  const edge=cam+paneX+(d>0?10:paneW-10);
+  if((edge-x)*d>0 && (edge-x)/s.vx<.65){
+    for(let i=-5;i<=5;i++) box(edge-d*Math.abs(i),top+i,3,1,ivory);
+  }
+  for(let j=0;j<s.y+20;j+=6) box(x-6-Math.sin(time*30+j)*1.5,s.y-j-6,12,6,'#a5f3e02c');
+  box(x-2,0,4,s.y,'#ffffff44'); glow(x,s.y-8,30,'#a5f3e0cc');
+  box(x-8,top,16,s.h,'#a5f3e088'); box(x-8,top,16,2,ivory);
+  disc(Math.round(x),Math.round(s.y-4),6,'#ffffff');
+  for(let i=0;i<4;i++) box(x-d*(6+i*6),s.y-3-Math.abs(Math.sin(time*9+i))*9,2,2,'#a5f3e0');
+}
 RIG.spire=(H,P,s,b)=>{const k=.52, sc=(p,x,y)=>{c.drawImage(p.img,x-p.ox*k,y-p.oy*k,p.w*k,p.h*k)}; c.imageSmoothingEnabled=true; for(let i=5;i>=0;i--){const a=-.2-i*.42; sc(drum[i>3?2:i%2](a+1.2),-6-Math.sin(i*.62)*25,-34+i*i*1.25)} sc(spireJaw(0),4,-40); sc(spireSkull(0),4,-40); c.imageSmoothingEnabled=false; disc(8,-46,3,'#0c1a22'); disc(8,-46,2,b.raged?'#ff5461':'#ffcb76')};
 // ---- the Keep itself, once it has stopped pretending to be a building. The King stands where its heart would be ----
 const keepFace=()=>piece('keep',()=>cast1(236,136,118,132,()=>{
@@ -5780,6 +5874,11 @@ function hud(){
     for(const a of arenas){const x=Math.round(at(a.at||a.x+a.width/2)), big=a.def.epic?3:2; for(let i=-big;i<=big;i++) box(x-big+Math.abs(i),13+i,2*(big-Math.abs(i))+1,1,a.done?'#d8b77a':a.asleep?'#4a4a78':a.def.epic?'#c22d45':'#6b4650')}
     if(level!==LAST){const open=arenas.every(settled); box(x0+w,9,6,7,open?gold:'#4a4258'); box(x0+w+2,11,2,5,ink)}
     if(land.kin || megaRealm() && level<LAST && !dream) hatIcon(x0-12,10,run.kin.includes(level),hats[(level-1)%8]);
+    const cell=missingKin();
+    if(cell && (land.heard || land.told || h.x>cell.entry)){
+      const x=Math.round(at(cell.entry));
+      box(x,15,1,3,gold); hatIcon(x-3,18,true,{r:gold,R:ivory,d:'#d8b77a'});
+    }
     box(at(h.x)-1,9,3,2,HATS[meta.hat].R); box(at(h.x)-2,11,5,1,HATS[meta.hat].r); c.globalAlpha=1; c.translate(-dx,-dy); headOff();
   }
   // embers, and how far off the next measure of vigor is
@@ -5887,7 +5986,7 @@ function showCards(){
   for(let i=0;i<4;i++){
     const id=P.opts[i], on=i===P.sel && (!hand || P.seen===i); ui('b'+i,'display',id===undefined?'none':''); if(id===undefined) continue;
     const it=arms?[ARMS[id].name,ARMS[id].note]:k==='night'?[DIFF[id].name,NIGHTS[id]]:k==='gift'?giftCard(id):BOONS[id]?[BOONS[id][0],blessing(id)]:ROADS[id]||WARES[id], n=BOONS[id]?boon(id):0;
-    ui('n'+i,'text',it[0]+(n?' '+(n+1):'')); ui('d'+i,'html',it[1]+(BOONS[id]?kinship(id):''));
+    ui('n'+i,'text',it[0]+(n?' '+n+'→'+(n+1):'')); ui('d'+i,'html',it[1]+(BOONS[id]?kinship(id):''));
     const price=k==='shop' && id!=='leave' && id!=='sold'?charge(id,P.from):0;
     const line=price && purse()<price?price+' embers: too dear for now':price?price+' embers'+(price>hero.embers && purse()>=price?hero.embers?', '+(price-hero.embers)+' of them from your savings':', from your savings':''):k==='road'?(it[2]?'It bites':'It is kind'):k==='gift'?it[2]:k==='night' && underWay(id)?'Under way: '+place(underWay(id).level):(arms && id===2 || k==='night' && id===1) && felled.size<4?'Good to begin with':id===run.fresh?'New from the ledger':'', full=id==='mend' && k==='shop' && sated(), can=id!=='sold' && !full && !(price && purse()<price);
     ui('e'+i,'html',full?'You are full':hand?line+(line?'<br>':'')+'<u'+(on && can?'':' style="visibility:hidden"')+'>Tap again to '+(id==='leave'?'go':k==='shop'?'buy it':'take it')+'</u>':line); ui('b'+i,'background',hand && P.held===i?'#1c1836':''); ui('e'+i,'color',full?'#8f8676':price && purse()<price || k==='road' && it[2]?'#d6553f':k==='road'?'#9fd06a':gold);
