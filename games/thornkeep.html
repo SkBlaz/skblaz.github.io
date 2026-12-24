@@ -5157,7 +5157,10 @@ function wearOf(d){
 }
 function drawBoss(){
   if(boss.titan) return;
-  const b=boss, d=b.def, coat=wearOf(d), a=b.a, m=b.move, H=tallOf(d), has=g=>d.gear.includes(g), top=m==='slab' && b.arms?armOf(b,b.hand).y-b.y-74:b.stage===3?-46:-H*2-(b.stage===2?44:b.stage===1?22:has('crown')?16:4);
+  const b=boss, d=b.def, coat=wearOf(d), a=b.a, m=b.move, H=tallOf(d), has=g=>d.gear.includes(g);
+  // A frame can land in seek before the slam picks its hand.
+  const fist=m==='slab' && b.arms && b.arms[b.hand];
+  const top=fist?fist.y-b.y-74:b.stage===3?-46:-H*2-(b.stage===2?44:b.stage===1?22:has('crown')?16:4);
   const blow=landing(b,hero), again=b.state==='act' && b.n>0 && b.t<.4 && (m==='quake' || m==='lash' || m==='flood');
   if(b.tx && b.state==='act' && !M[m].fly){glow(b.tx,a.y-2,b.r,'#00000088'); groundMark(b.tx-b.r,a.y,b.r*2,M[m].gold?'gold':'red')}
   if(M[m] && M[m].zone && (b.state==='wind' || again)){const [u,v]=M[m].zone(b), l=Math.max(u,a.x+8), r=Math.min(v,a.x+a.width-8); groundMark(l,a.y,r-l,'gold')}
